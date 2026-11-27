@@ -1,0 +1,6 @@
+*.exe
+*.apk
+*.tmp
+*.log
+*.downloading
+missing_new.json
