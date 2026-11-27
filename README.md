@@ -15,7 +15,6 @@ Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt tự nhiên,
 ## Yêu cầu
 
 - Windows 10 / 11 (đã cài đặt `vivo PC Suite` tại `C:\Program Files (x86)\pcsuite` — hoặc dùng file số 7 để tải trực tiếp từ vivo).
-- **Không cần cài thêm Node.js** (công cụ tự tận dụng Node.js tích hợp sẵn trong `pcsuite.exe` nếu máy chưa cài Node.js).
 
 <a name="huong-dan-nhanh-3-buoc"></a>
 ## Hướng dẫn nhanh (3 bước)
