@@ -15,6 +15,7 @@ Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt ** cho ứng
 ## Yêu cầu
 
 - Windows 10 / 11 (đã cài đặt `vivo PC Suite` tại `C:\Program Files (x86)\pcsuite` — hoặc dùng file số 7 để tải trực tiếp từ vivo).
+- **Run as Administrator** mọi file .bat
 
 <a name="huong-dan-nhanh-3-buoc"></a>
 ## Hướng dẫn nhanh (3 bước)
@@ -45,7 +46,7 @@ Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt ** cho ứng
 - Không sửa đổi đường dẫn thư mục hệ thống (`Documents\vivo办公套件`) và tự động kiểm tra cú pháp JS 100% trước khi ghi đè.
 
 <a name="tac-gia-va-lien-he"></a>
-## Tác giả và giấy phép
+## Tác giả, liên hệ hỗ trợ và giấy phép
 
 | Liên hệ | Link |
 |---|---|
