@@ -45,13 +45,15 @@ Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt ** cho ứng
 - Không sửa đổi đường dẫn thư mục hệ thống (`Documents\vivo办公套件`) và tự động kiểm tra cú pháp JS 100% trước khi ghi đè.
 
 <a name="tac-gia-va-lien-he"></a>
-## Tác giả và liên hệ
+## Tác giả và giấy phép
 
 | Liên hệ | Link |
 |---|---|
 | Tác giả | [CheemsGalaxy](https://github.com/CheemsGalaxy) |
 | YouTube | [@cheemsnogy](https://www.youtube.com/@cheemsnogy) |
 | Discord | [Server cộng đồng](https://discord.gg/n7JTT7ssNR) |
+
+Phát hành theo [MIT License](LICENSE).
 
 Copyright (c) 2026 CheemsGalaxy.
 
