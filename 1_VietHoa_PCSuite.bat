@@ -34,10 +34,18 @@ echo ========================================================
 echo   VIET HOA VIVO PC SUITE (TUONG THICH MOI PHIEN BAN)
 echo ========================================================
 
+set "NODE_BIN="
+set "USE_ELECTRON_NODE=0"
 where node >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [LOI] Khong tim thay Node.js trong PATH. Vui long cai Node.js truoc.
-    if "%SILENT%"=="0" pause
+if !errorlevel! equ 0 (
+    set "NODE_BIN=node"
+) else if exist "%INSTALL_DIR%\pcsuite.exe" (
+    set "NODE_BIN=%INSTALL_DIR%\pcsuite.exe"
+    set "USE_ELECTRON_NODE=1"
+    echo [INFO] Khong thay Node.js roi - tu dong dung Node.js tich hop trong pcsuite.exe.
+) else (
+    echo [LOI] Khong tim thay Node.js hoac pcsuite.exe.
+    if "!SILENT!"=="0" pause
     exit /b 1
 )
 
@@ -65,8 +73,18 @@ copy /y "%TARGET_ASAR%" "%BACKUP_AUTO%" >nul
 echo       Da luu trang thai hien tai vao: "!BACKUP_AUTO!"
 
 echo [3/5] Dang trich xuat, dich va dong goi lai app.asar...
-node "%CORE_DIR%\patch_engine.js" "%INSTALL_DIR%"
-if !errorlevel! neq 0 (
+if "!USE_ELECTRON_NODE!"=="1" (
+    set "ELECTRON_RUN_AS_NODE=1"
+    set "ELECTRON_NO_ASAR=1"
+    "!NODE_BIN!" "%CORE_DIR%\patch_engine.js" "%INSTALL_DIR%"
+    set "PATCH_RC=!errorlevel!"
+    set "ELECTRON_RUN_AS_NODE="
+    set "ELECTRON_NO_ASAR="
+) else (
+    "!NODE_BIN!" "%CORE_DIR%\patch_engine.js" "%INSTALL_DIR%"
+    set "PATCH_RC=!errorlevel!"
+)
+if !PATCH_RC! neq 0 (
     echo [LOI] Qua trinh va that bai. File goc chua bi thay doi.
     if "!SILENT!"=="0" pause
     exit /b 1

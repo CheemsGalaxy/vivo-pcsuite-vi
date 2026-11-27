@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal
+setlocal EnableDelayedExpansion
 title Quet Chuoi Tieng Trung Con Sot - vivo PC Suite
 
 set "INSTALL_DIR=C:\Program Files (x86)\pcsuite"
@@ -11,13 +11,14 @@ echo ========================================================
 echo.
 
 where node >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [LOI] Khong tim thay Node.js trong PATH.
-    pause
-    exit /b 1
+if !errorlevel! equ 0 (
+    node "%~dp0core\audit_engine.js" "%INSTALL_DIR%"
+) else if exist "%INSTALL_DIR%\pcsuite.exe" (
+    powershell -NoProfile -Command "$env:ELECTRON_RUN_AS_NODE='1'; $env:ELECTRON_NO_ASAR='1'; & '%INSTALL_DIR%\pcsuite.exe' '%~dp0core\audit_engine.js' '%INSTALL_DIR%' 2>&1 | Out-String | Write-Host"
+) else (
+    echo [LOI] Khong tim thay Node.js hoac pcsuite.exe.
 )
 
-node "%~dp0core\audit_engine.js" "%INSTALL_DIR%"
 echo.
 pause
 exit /b 0
