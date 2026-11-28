@@ -171,11 +171,13 @@ if (zhLocBuf && viLocBuf) {
     for (const [k, zVal] of Object.entries(zObj)) {
       locTotal++;
       const viVal = allViByKey[k];
-      if (typeof zVal === 'string' && Object.prototype.hasOwnProperty.call(customDict, zVal)) {
-        outObj[k] = customDict[zVal];
+      const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
+      const vNfc = typeof viVal === 'string' ? viVal.normalize('NFC') : '';
+      if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
+        outObj[k] = customDict[zNfc];
         locFromDict++;
-      } else if (typeof viVal === 'string' && Object.prototype.hasOwnProperty.call(customDict, viVal)) {
-        outObj[k] = customDict[viVal];
+      } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
+        outObj[k] = customDict[vNfc];
         locFromDict++;
       } else if (viVal) {
         outObj[k] = viVal;
@@ -217,9 +219,16 @@ if (zhFwBuf && viFwBuf) {
   const viFw = JSON.parse(viFwBuf.toString('utf8'));
   const outFw = {};
   for (const [k, zVal] of Object.entries(zhFw)) {
-    if (viFw[k]) {
-      outFw[k] = viFw[k];
-      if (!fullMap.has(zVal)) fullMap.set(zVal, viFw[k]);
+    const vVal = viFw[k];
+    const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
+    const vNfc = typeof vVal === 'string' ? vVal.normalize('NFC') : '';
+    if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
+      outFw[k] = customDict[zNfc];
+    } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
+      outFw[k] = customDict[vNfc];
+    } else if (vVal) {
+      outFw[k] = vVal;
+      if (!fullMap.has(zVal)) fullMap.set(zVal, vVal);
     } else if (fullMap.has(zVal)) {
       outFw[k] = fullMap.get(zVal);
     } else {
@@ -367,9 +376,8 @@ const runtimeScript = `(function(){
     var st = document.createElement('style');
     st.id = 'vi-l10n-layout-fix';
     st.textContent = [
-      '.vivo-btn, .v-button, a.notify-setting, .tab-list-container-tabs, .tab-list-container-tabs > *, [class*="segment"] [class*="tab"], [class*="segment"] [class*="item"], .el-tabs__item, .van-tab { white-space: nowrap !important; flex-shrink: 0 !important; }',
       '.expose-left, .list-text, .v-list-item .expose-left { min-width: 0 !important; }',
-      '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain, .v-list-item .desc { white-space: normal !important; overflow-wrap: break-word !important; word-break: break-word !important; text-overflow: unset !important; }'
+      '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain { white-space: normal !important; overflow-wrap: break-word !important; text-overflow: unset !important; }'
     ].join('\\n');
     (document.head || document.documentElement).appendChild(st);
   }
@@ -737,6 +745,26 @@ function patchJsCode(code) {
     if (out !== before) replacedCount++;
   }
 
+  // fourth pass: refine already-Vietnamese hardcoded strings in JS bundles (exact quoted literals)
+  const viShortRefinements = [
+    ['"Thay đổi"', '"Đổi"'],
+    ['"Ghi chú Origin"', '"Ghi chú"'],
+    ['"Trình ghi âm"', '"Ghi âm"'],
+    ['"Chia sẻ máy ảnh"', '"Chia sẻ camera"'],
+    ['"Phản chiếu điện thoại"', '"Chiếu màn hình"'],
+    ['\'Thay đổi\'', '\'Đổi\''],
+    ['\'Ghi chú Origin\'', '\'Ghi chú\''],
+    ['\'Trình ghi âm\'', '\'Ghi âm\''],
+    ['\'Chia sẻ máy ảnh\'', '\'Chia sẻ camera\''],
+    ['\'Phản chiếu điện thoại\'', '\'Chiếu màn hình\'']
+  ];
+  for (const [fromLit, toLit] of viShortRefinements) {
+    if (out.includes(fromLit)) {
+      out = out.split(fromLit).join(toLit);
+      replacedCount++;
+    }
+  }
+
   return { code: out, replacedCount };
 }
 
@@ -773,7 +801,8 @@ for (const { path: p, node } of allFiles) {
     if (changed) { replacements.set(p, Buffer.from(html, 'utf8')); filesPatched++; }
   } else if (p.endsWith('.js')) {
     const code = readAsarFile(p).toString('utf8');
-    if (!cjkRe.test(code) && !uEscCjkRe.test(code)) continue;
+    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại');
+    if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
     const { code: patched, replacedCount } = patchJsCode(code);
     if (replacedCount > 0) {
       new vm.Script(patched);
