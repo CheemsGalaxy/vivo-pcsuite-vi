@@ -1,5 +1,7 @@
 # vivo PC Suite Vietnamese Patcher
 
+![vivo PC Suite Vietnamese Patcher](assets/banner.png)
+
 [Tải xuống](#tai-xuong) | [Cách dùng](#cach-dung) | [Xử lý lỗi](#xu-ly-loi) | [Liên hệ](#tac-gia-va-lien-he) | [Ủng hộ](#donate)
 
 Bộ script `.bat` vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
