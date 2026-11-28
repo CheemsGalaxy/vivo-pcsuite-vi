@@ -764,6 +764,9 @@ function patchJsCode(code) {
       replacedCount++;
     }
   }
+  const beforeTrimmed = out;
+  out = out.replace(/(["'])((?:\\n|\s)*)Thay đổi((?:\\n|\s)*)\1/g, '$1$2Đổi$3$1');
+  if (out !== beforeTrimmed) replacedCount++;
 
   return { code: out, replacedCount };
 }
