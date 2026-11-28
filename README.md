@@ -8,7 +8,7 @@ Bộ script `.bat` vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC
 
 [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
-Đã thử nghiệm trên vivo PC Suite v7.0.6.0 (Windows 10/11).
+Đã thử nghiệm trên **vivo PC Suite v7.0.6.0** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** (dùng file số 7) trước khi chạy bản vá để tránh lỗi tương thích.
 
 <a name="tai-xuong"></a>
 ## Tải xuống
@@ -39,6 +39,7 @@ Yêu cầu:
 | `5_Bat_Tat_AutoUpdate.bat` | Tắt hoặc bật lại cơ chế tự cập nhật ngầm (`update.exe`, `app-update.yml`). |
 | `6_CaiDat_TuDong_Va_Khi_Update.bat` | Đăng ký hoặc gỡ tác vụ Task Scheduler kiểm tra lúc đăng nhập Windows để tự vá lại khi app vừa cập nhật. |
 | `7_Tai_Ban_Moi_Nhat_Vivo.bat` | Đọc `latest.yml` từ máy chủ vivo, tải bộ cài Windows mới nhất và kiểm tra SHA-512 cùng chữ ký số. |
+| `8_Go_Sach_Vivo_PCSuite.bat` | Gỡ sạch hoàn toàn mọi phiên bản vivo PC Suite / Office Suite (services, tiến trình, thư mục cài đặt, AppData, ProgramData, Registry, Firewall, shortcut) để cài mới không xung đột. Giữ nguyên thư mục sao lưu trong `Documents\vivo办公套件`. |
 
 ## Tùy chỉnh bản dịch
 
@@ -49,6 +50,10 @@ Mở `core/custom_vi.json`, thêm cặp `"Chuỗi gốc": "Bản dịch mới"` 
 
 - **Windows SmartScreen chặn file `.bat`**: chuột phải vào `vivo-pcsuite-vi.zip`, chọn Properties, tích chọn Unblock rồi mới giải nén. Nếu đã giải nén, bấm More info rồi chọn Run anyway.
 - **Cài app ở thư mục khác**: mở file `.bat` bằng Notepad và sửa đường dẫn tại dòng `set "INSTALL_DIR=..."`.
+- **Gặp lỗi chiếu màn hình, giao diện lỗi hoặc xung đột phiên bản cũ**:
+  1. Đảm bảo đã cập nhật vivo PC Suite lên phiên bản mới nhất (chạy `7_Tai_Ban_Moi_Nhat_Vivo.bat`).
+  2. Thử chạy `4_Don_Cache_App.bat` để xóa cache tạm và mở lại ứng dụng.
+  3. Nếu vẫn lỗi, chạy `8_Go_Sach_Vivo_PCSuite.bat` để gỡ sạch toàn bộ bản cũ (khởi động lại máy nếu có báo file đang bị khóa), sau đó cài lại bản mới nhất từ đầu bằng `7_Tai_Ban_Moi_Nhat_Vivo.bat` rồi chạy `1_VietHoa_PCSuite.bat`.
 - **Mất tiếng Việt sau khi app cập nhật**: bộ cài mới sẽ ghi đè `app.asar`. Chỉ cần chạy lại `1_VietHoa_PCSuite.bat`, hoặc dùng file số 5 để tắt cập nhật tự động.
 - **Trang Cloud web (`yun.vivo.com.cn`)**: các mục trong Dịch vụ Cloud khác tải trực tiếp từ máy chủ vivo nên vẫn có thể sót một số chuỗi mới khi vivo thay đổi giao diện web. Bạn có thể tự thêm vào `core/custom_vi.json` hoặc mở Issue kèm ảnh chụp màn hình.
 - **Sao lưu và đường dẫn dữ liệu**: script giữ nguyên bản sao lưu gốc trong `C:\Program Files (x86)\pcsuite\_backup\` và `_backup_mirror\`, không đổi đường dẫn thư mục hệ thống `Documents\vivo办公套件`, và kiểm tra cú pháp JS trước khi ghi đè.

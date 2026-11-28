@@ -35,10 +35,17 @@ Danh sach cac file .bat (chi can click dup de chay):
      tai nhanh bo cai .exe (co thanh tien trinh), xac minh SHA-512 & chu ky
      so, va hoi mo trinh cai dat ngay.
 
+8. 8_Go_Sach_Vivo_PCSuite.bat
+   - Go sach hoan toan moi phien ban vivo PC Suite / Office Suite (services,
+     tien trinh, thu muc cai dat, AppData, ProgramData, Registry, Firewall,
+     shortcut) de tranh xung dot phien ban truoc khi cai moi. Giu nguyen thu
+     muc sao luu ca nhan trong Documents\vivo办公套件.
+
 Thu muc core\:
-- dictionary_vi.json : Bo tu dien goc 5.181 muc da dich chuan.
+- dictionary_vi.json : Bo tu dien goc da dich chuan.
 - custom_vi.json     : Tu dien rieng cua ban (uu tien cao nhat, tu do them/sua).
 - patch_engine.js    : Engine va thong minh, tu do chunk theo noi dung.
 - audit_engine.js    : Engine kiem toan chuoi sot.
 - task_check.ps1     : Script kiem tra nhanh cho Task Scheduler.
 - download_latest.ps1: Script tu dong tai & xac minh ban cai moi nhat tu vivo.
+- clean_all_vivo.ps1 : Script go sach moi phien ban vivo PC Suite.
