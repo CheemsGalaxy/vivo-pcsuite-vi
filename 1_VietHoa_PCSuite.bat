@@ -74,12 +74,8 @@ echo       Da luu trang thai hien tai vao: "!BACKUP_AUTO!"
 
 echo [3/5] Dang trich xuat, dich va dong goi lai app.asar...
 if "!USE_ELECTRON_NODE!"=="1" (
-    set "ELECTRON_RUN_AS_NODE=1"
-    set "ELECTRON_NO_ASAR=1"
-    "!NODE_BIN!" "%CORE_DIR%\patch_engine.js" "%INSTALL_DIR%"
+    powershell -NoProfile -Command "$env:ELECTRON_RUN_AS_NODE='1'; $env:ELECTRON_NO_ASAR='1'; $out = (& '%INSTALL_DIR%\pcsuite.exe' '%CORE_DIR%\patch_engine.js' '%INSTALL_DIR%' 2>&1 | Out-String); Write-Host $out; exit $LASTEXITCODE"
     set "PATCH_RC=!errorlevel!"
-    set "ELECTRON_RUN_AS_NODE="
-    set "ELECTRON_NO_ASAR="
 ) else (
     "!NODE_BIN!" "%CORE_DIR%\patch_engine.js" "%INSTALL_DIR%"
     set "PATCH_RC=!errorlevel!"

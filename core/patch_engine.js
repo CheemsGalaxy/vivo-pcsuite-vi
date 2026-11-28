@@ -295,6 +295,7 @@ const runtimeScript = `(function(){
     s = s.replace(/可用\\s*/g, 'Khả dụng ');
     s = s.replace(/(\\d{4})年(\\d{1,2})月(\\d{1,2})日/g, '$3/$2/$1');
     s = s.replace(/(\\d{1,2})月(\\d{1,2})日/g, '$2/$1');
+    s = s.replace(/Đến(?=Cài đặt hệ thống)/g, 'Đến ');
     if (!CJK.test(s)) return s;
     var st = s.trim();
     if (DICT[st]) return s.replace(st, DICT[st]);
@@ -361,7 +362,20 @@ const runtimeScript = `(function(){
     }
   }
 
+  function injectLayoutCss() {
+    if (document.getElementById('vi-l10n-layout-fix')) return;
+    var st = document.createElement('style');
+    st.id = 'vi-l10n-layout-fix';
+    st.textContent = [
+      '.vivo-btn, .v-button, a.notify-setting, .tab-list-container-tabs, .tab-list-container-tabs > *, [class*="segment"] [class*="tab"], [class*="segment"] [class*="item"], .el-tabs__item, .van-tab { white-space: nowrap !important; flex-shrink: 0 !important; }',
+      '.expose-left, .list-text, .v-list-item .expose-left { min-width: 0 !important; }',
+      '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain, .v-list-item .desc { white-space: normal !important; overflow-wrap: break-word !important; word-break: break-word !important; text-overflow: unset !important; }'
+    ].join('\\n');
+    (document.head || document.documentElement).appendChild(st);
+  }
+
   function init() {
+    injectLayoutCss();
     if (document.title && CJK.test(document.title)) document.title = translateStr(document.title);
     if (!document.body) return;
     processNode(document.body);
@@ -729,6 +743,21 @@ function patchJsCode(code) {
 let filesPatched = 0, stringsReplaced = 0;
 for (const { path: p, node } of allFiles) {
   if (node.unpacked || shouldSkipFile(p)) continue;
+
+  if (p.endsWith('.css')) {
+    let css = readAsarFile(p).toString('utf8');
+    if (css.includes('.list-text-explain') && css.includes('white-space:nowrap')) {
+      const nextCss = css.replace(
+        /(\.list-text-explain[^{]*\{[^}]*?)white-space:nowrap/g,
+        '$1white-space:normal;overflow-wrap:break-word;text-overflow:unset'
+      );
+      if (nextCss !== css) {
+        replacements.set(p, Buffer.from(nextCss, 'utf8'));
+        filesPatched++;
+      }
+    }
+    continue;
+  }
 
   if (p.endsWith('.html')) {
     let html = readAsarFile(p).toString('utf8');
