@@ -1,8 +1,8 @@
-# vivo PC Suite (vivo Office Suite) — Bộ công cụ Việt hóa 100%
+# vivo PC Suite (vivo Office Suite) — Bộ công cụ Việt hóa
 
 [Tải xuống](#tai-nhanh) | [Hướng dẫn](#huong-dan-nhanh-3-buoc) | [Liên hệ](#tac-gia-va-lien-he) | [Ủng hộ](#donate)
 
-Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt ** cho ứng dụng **vivo PC Suite / vivo Office Suite** (bản nội địa Windows), bao gồm cả giao diện chính (`app.asar`), cửa sổ **Phản chiếu màn hình** (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`) và menu chuột phải Windows.
+Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt** cho **vivo PC Suite / vivo Office Suite** (bản nội địa Windows), gồm giao diện chính (`app.asar`), cửa sổ **Phản chiếu màn hình** (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), các trang **Dịch vụ Cloud** (`yun.vivo.com.cn`) và menu chuột phải Windows.
 
 [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
@@ -43,7 +43,7 @@ Bộ công cụ vá ngôn ngữ trực tiếp sang **tiếng Việt ** cho ứng
 ## Ghi chú an toàn
 
 - Luôn giữ nguyên bản sao lưu gốc tại `C:\Program Files (x86)\pcsuite\_backup\` và `_backup_mirror\`.
-- Không sửa đổi đường dẫn thư mục hệ thống (`Documents\vivo办公套件`) và tự động kiểm tra cú pháp JS 100% trước khi ghi đè.
+- Không sửa đường dẫn thư mục hệ thống (`Documents\vivo办公套件`) và tự kiểm tra cú pháp JS trước khi ghi đè.
 
 <a name="tac-gia-va-lien-he"></a>
 ## Tác giả, liên hệ hỗ trợ và giấy phép

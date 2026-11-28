@@ -259,12 +259,15 @@ if (viTinyEntry) {
   console.log('[OK] TinyMCE langs patched');
 }
 
-// 6. Build runtime MutationObserver script (enforce longest-first ordering)
+// 6. Build runtime MutationObserver script (enforce longest-first ordering, prioritizing custom & short Cloud UI keys)
 const runtimeDict = {};
-const sortedAllKeys = [...fullMap.keys()].sort((a, b) => b.length - a.length);
-for (const k of Object.keys(runtimeExtras).sort((a, b) => b.length - a.length)) {
-  runtimeDict[k] = runtimeExtras[k];
+const priorityKeys = [...new Set([...Object.keys(customDict), ...Object.keys(runtimeExtras)])]
+  .filter(k => /[\u4e00-\u9fa5]/.test(k) && k.trim().length >= 2 && k.trim().length <= 220 && !/[\r\n{}]/.test(k))
+  .sort((a, b) => b.length - a.length);
+for (const k of priorityKeys) {
+  runtimeDict[k.trim()] = (customDict[k] || runtimeExtras[k]).trim();
 }
+const sortedAllKeys = [...fullMap.keys()].sort((a, b) => b.length - a.length);
 for (const k of sortedAllKeys) {
   const v = fullMap.get(k);
   const kt = k.trim();
@@ -284,15 +287,24 @@ const runtimeScript = `(function(){
     '压缩包':'Tệp nén','微信':'WeChat','其他':'Khác','下载':'Tải xuống',
     '截屏':'Ảnh chụp màn hình','录屏':'Quay màn hình','相册':'Album','相机':'Máy ảnh'
   };
-  var PHRASES = Object.keys(DICT)
-    .filter(function(k){ return k.length >= 2 && k.length <= 80; })
-    .sort(function(a,b){ return b.length - a.length; })
-    .slice(0, 1200);
+  var PRIORITY_PHRASES = ${JSON.stringify(priorityKeys.map(k => k.trim()))};
+  var PHRASES = PRIORITY_PHRASES.concat(
+    Object.keys(DICT)
+      .filter(function(k){ return k.length >= 2 && k.length <= 40 && PRIORITY_PHRASES.indexOf(k) === -1; })
+      .sort(function(a,b){ return b.length - a.length; })
+      .slice(0, 1200)
+  );
 
   function translateStr(raw) {
     if (!raw || !CJK.test(raw) || PATH_GUARD.test(raw)) return raw;
     var trimmed = raw.trim();
     if (DICT[trimmed]) return raw.replace(trimmed, DICT[trimmed]);
+    // Match labels with trailing counters like "所有联系人 (8)" or "号码黑名单 (3)"
+    var cntM = trimmed.match(/^(.+?)(\\s*[\\(（]\\d+[\\)）])$/);
+    if (cntM) {
+      var baseKey = cntM[1].trim();
+      if (DICT[baseKey]) return raw.replace(trimmed, DICT[baseKey] + cntM[2]);
+    }
     var s = raw;
     s = s.replace(/搜索\\s*([^\\s的]+)\\s*的文件/g, 'Tìm tệp của $1');
     s = s.replace(/(\\|\\s*)(安装包|图片|视频|音频|文档|压缩包|微信|其他|下载|截屏|录屏|相册|相机)/g, function(_, sep, cat){
@@ -327,6 +339,17 @@ const runtimeScript = `(function(){
     return false;
   }
 
+  function translateAttrs(el) {
+    var attrs = ['placeholder', 'title', 'aria-label', 'alt'];
+    for (var a = 0; a < attrs.length; a++) {
+      var av = el.getAttribute(attrs[a]);
+      if (av && CJK.test(av)) {
+        var nv = translateStr(av);
+        if (nv !== av) el.setAttribute(attrs[a], nv);
+      }
+    }
+  }
+
   function processNode(node) {
     if (!node) return;
     if (node.nodeType === 3) {
@@ -339,13 +362,11 @@ const runtimeScript = `(function(){
       return;
     }
     if (node.nodeType !== 1) return;
-    var attrs = ['placeholder', 'title', 'aria-label', 'alt'];
-    for (var a = 0; a < attrs.length; a++) {
-      var av = node.getAttribute(attrs[a]);
-      if (av && CJK.test(av)) {
-        var nv = translateStr(av);
-        if (nv !== av) node.setAttribute(attrs[a], nv);
-      }
+    translateAttrs(node);
+    // Also translate placeholder/title/aria-label on descendant inputs & buttons
+    if (node.querySelectorAll) {
+      var desc = node.querySelectorAll('[placeholder],[title],[aria-label],[alt]');
+      for (var d = 0; d < desc.length; d++) translateAttrs(desc[d]);
     }
     // Translate default auto-generated item names in inputs, while skipping filesystem paths
     if (node.tagName === 'INPUT' && node.value && CJK.test(node.value) && !PATH_GUARD.test(node.value)) {
@@ -377,7 +398,9 @@ const runtimeScript = `(function(){
     st.id = 'vi-l10n-layout-fix';
     st.textContent = [
       '.expose-left, .list-text, .v-list-item .expose-left { min-width: 0 !important; }',
-      '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain { white-space: normal !important; overflow-wrap: break-word !important; text-overflow: unset !important; }'
+      '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain { white-space: normal !important; overflow-wrap: break-word !important; text-overflow: unset !important; }',
+      '.upload .upload-wrapper .upload-btn { width: auto !important; min-width: 92px !important; padding: 0 12px !important; white-space: nowrap !important; flex-shrink: 0 !important; }',
+      '.upload .support-type { min-width: 0 !important; white-space: normal !important; overflow-wrap: break-word !important; }'
     ].join('\\n');
     (document.head || document.documentElement).appendChild(st);
   }
@@ -785,15 +808,26 @@ for (const { path: p, node } of allFiles) {
 
   if (p.endsWith('.css')) {
     let css = readAsarFile(p).toString('utf8');
-    if (css.includes('.list-text-explain') && css.includes('white-space:nowrap')) {
-      const nextCss = css.replace(
+    let nextCss = css;
+    if (nextCss.includes('.list-text-explain') && nextCss.includes('white-space:nowrap')) {
+      nextCss = nextCss.replace(
         /(\.list-text-explain[^{]*\{[^}]*?)white-space:nowrap/g,
         '$1white-space:normal;overflow-wrap:break-word;text-overflow:unset'
       );
-      if (nextCss !== css) {
-        replacements.set(p, Buffer.from(nextCss, 'utf8'));
-        filesPatched++;
-      }
+    }
+    if (nextCss.includes('.upload .upload-wrapper .upload-btn')) {
+      nextCss = nextCss.replace(
+        /(\.upload \.upload-wrapper \.upload-btn[^{]*\{[^}]*?)width:92px/g,
+        '$1width:auto;min-width:92px;padding:0 12px;white-space:nowrap;flex-shrink:0'
+      );
+      nextCss = nextCss.replace(
+        /(\.upload \.support-type[^{]*\{[^}]*?)\}/g,
+        '$1;min-width:0;white-space:normal;overflow-wrap:break-word}'
+      );
+    }
+    if (nextCss !== css) {
+      replacements.set(p, Buffer.from(nextCss, 'utf8'));
+      filesPatched++;
     }
     continue;
   }
@@ -812,9 +846,18 @@ for (const { path: p, node } of allFiles) {
     if (changed) { replacements.set(p, Buffer.from(html, 'utf8')); filesPatched++; }
   } else if (p.endsWith('.js')) {
     const code = readAsarFile(p).toString('utf8');
+    const isMain = p === 'dist/electron/main.js';
     const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền');
-    if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
-    const { code: patched, replacedCount } = patchJsCode(code);
+    if (!isMain && !cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
+    let { code: patched, replacedCount } = patchJsCode(code);
+
+    // Inject global Electron web-contents-created hook into main.js for remote Cloud webviews (yun.vivo.com.cn)
+    if (isMain && !patched.includes('__VIVO_VI_WEBCONTENTS_HOOK__')) {
+      const hookSnippet = `\n;(function(){if(global.__VIVO_VI_WEBCONTENTS_HOOK__)return;global.__VIVO_VI_WEBCONTENTS_HOOK__=true;try{var e=require("electron"),f=require("fs"),p=require("path"),s=null;function g(){if(s!==null)return s;try{s=f.readFileSync(p.join(__dirname,"vi_runtime_l10n.js"),"utf8")}catch(r){s=""}return s}e.app&&e.app.on("web-contents-created",function(_,c){function inj(){try{if(c.isDestroyed())return;var u=c.getURL()||"";if(!/^https?:\\/\\//i.test(u))return;var code=g();if(code)c.executeJavaScript(code,true).catch(function(){})}catch(r){}}c.on("dom-ready",inj);c.on("did-finish-load",inj);c.on("did-navigate-in-page",inj)})}catch(r){}})();\n`;
+      patched += hookSnippet;
+      replacedCount++;
+    }
+
     if (replacedCount > 0) {
       new vm.Script(patched);
       replacements.set(p, Buffer.from(patched, 'utf8'));
