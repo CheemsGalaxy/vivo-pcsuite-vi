@@ -8,7 +8,7 @@ Bộ script `.bat` vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC
 
 [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
-Đã thử nghiệm trên **vivo PC Suite v7.0.6.0** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** (dùng file số 7) trước khi chạy bản vá để tránh lỗi tương thích.
+Đã thử nghiệm trên **vivo PC Suite v7.0.6.0** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** là phiên bản **vivo PC Suite v7.0.6.0** (dùng file số 7) trước khi chạy bản vá để tránh lỗi tương thích.
 
 <a name="tai-xuong"></a>
 ## Tải xuống
