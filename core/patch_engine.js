@@ -55,7 +55,7 @@ const runtimeExtras = {
   '文档': 'Tài liệu',
   '压缩包': 'Tệp nén',
   '微信': 'WeChat',
-  '最近删除': 'Đã xóa gần đây',
+  '最近删除': 'Thùng rác',
   '原子笔记': 'Ghi chú',
   '日历': 'Lịch',
   '相册': 'Album',
@@ -600,11 +600,11 @@ function patchJsCode(code) {
     ],
     [
       /`此(\$\{[^}]+\})将在“最近删除”保留(\$\{[^}]+\})天。`/g,
-      '`$1 này sẽ được giữ trong "Đã xóa gần đây" $2 ngày.`'
+      '`$1 này sẽ được giữ trong "Thùng rác" $2 ngày.`'
     ],
     [
       /`所选(\$\{[^}]+\})将在“最近删除”保留(\$\{[^}]+\})天。`/g,
-      '`$1 đã chọn sẽ được giữ trong "Đã xóa gần đây" $2 ngày.`'
+      '`$1 đã chọn sẽ được giữ trong "Thùng rác" $2 ngày.`'
     ],
     [
       /0===?([a-zA-Z0-9_.]+)\?"Tạo Album mới":`新建相册\(\$\{([^}]+)\}\)`/g,
@@ -752,11 +752,17 @@ function patchJsCode(code) {
     ['"Trình ghi âm"', '"Ghi âm"'],
     ['"Chia sẻ máy ảnh"', '"Chia sẻ camera"'],
     ['"Phản chiếu điện thoại"', '"Chiếu màn hình"'],
+    ['"Đã xóa gần đây"', '"Thùng rác"'],
+    ['"Đã xoá gần đây"', '"Thùng rác"'],
+    ['"Chặn làm phiền"', '"Chặn spam"'],
     ['\'Thay đổi\'', '\'Đổi\''],
     ['\'Ghi chú Origin\'', '\'Ghi chú\''],
     ['\'Trình ghi âm\'', '\'Ghi âm\''],
     ['\'Chia sẻ máy ảnh\'', '\'Chia sẻ camera\''],
-    ['\'Phản chiếu điện thoại\'', '\'Chiếu màn hình\'']
+    ['\'Phản chiếu điện thoại\'', '\'Chiếu màn hình\''],
+    ['\'Đã xóa gần đây\'', '\'Thùng rác\''],
+    ['\'Đã xoá gần đây\'', '\'Thùng rác\''],
+    ['\'Chặn làm phiền\'', '\'Chặn spam\'']
   ];
   for (const [fromLit, toLit] of viShortRefinements) {
     if (out.includes(fromLit)) {
@@ -766,6 +772,8 @@ function patchJsCode(code) {
   }
   const beforeTrimmed = out;
   out = out.replace(/(["'])((?:\\n|\s)*)Thay đổi((?:\\n|\s)*)\1/g, '$1$2Đổi$3$1');
+  out = out.replace(/(["'])((?:\\n|\s)*)Đã x[oó]a gần đây((?:\\n|\s)*)\1/g, '$1$2Thùng rác$3$1');
+  out = out.replace(/trong "Đã xóa gần đây"/g, 'trong "Thùng rác"');
   if (out !== beforeTrimmed) replacedCount++;
 
   return { code: out, replacedCount };
@@ -804,7 +812,7 @@ for (const { path: p, node } of allFiles) {
     if (changed) { replacements.set(p, Buffer.from(html, 'utf8')); filesPatched++; }
   } else if (p.endsWith('.js')) {
     const code = readAsarFile(p).toString('utf8');
-    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại');
+    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền');
     if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
     const { code: patched, replacedCount } = patchJsCode(code);
     if (replacedCount > 0) {
