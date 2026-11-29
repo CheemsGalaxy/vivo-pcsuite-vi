@@ -122,15 +122,99 @@ const runtimeExtras = {
   '播放声音': 'Phát âm thanh',
   '锁定设备': 'Khóa thiết bị',
   '清除数据': 'Xóa dữ liệu',
+  '备份数据': 'Sao lưu dữ liệu',
+  '数据备份': 'Sao lưu dữ liệu',
+  '清除设备': 'Xóa thiết bị',
+  '播放铃声': 'Phát chuông',
+  '响铃': 'Đổ chuông',
+  '指令记录': 'Lịch sử lệnh',
+  '查找历史定位记录': 'Xem lịch sử định vị',
+  '未发送指令': 'Chưa gửi lệnh',
+  '定位': 'Định vị',
+  '查看照片': 'Xem ảnh',
+  '无照片': 'Không có ảnh',
+  '进入丢失模式后，连续 2 次输入错误密码，前置摄像头将自动拍照，仅保存最近 8 张照片。': 'Sau khi bật Chế độ mất, nếu nhập sai mật khẩu 2 lần liên tiếp, camera trước sẽ tự động chụp và chỉ lưu 8 ảnh gần nhất.',
+  '进入丢失模式后，连续2次输入错误密码，前置摄像头将自动拍照，仅保存最近8张照片。': 'Sau khi bật Chế độ mất, nếu nhập sai mật khẩu 2 lần liên tiếp, camera trước sẽ tự động chụp và chỉ lưu 8 ảnh gần nhất.',
+  '设备将以最大音量播放铃声，可帮助您快速定位设备位置。': 'Thiết bị sẽ phát chuông ở âm lượng tối đa để giúp bạn nhanh chóng tìm thấy vị trí.',
+  '如 SIM 卡已丢失，请联系运营商挂失': 'Nếu thẻ SIM bị mất, vui lòng liên hệ nhà mạng để khóa SIM',
+  '如SIM卡已丢失，请联系运营商挂失': 'Nếu thẻ SIM bị mất, vui lòng liên hệ nhà mạng để khóa SIM',
+  '开启后': 'Sau khi bật',
+  '清除后': 'Sau khi xóa',
+  '远程锁定设备，输入锁屏密码可解锁。': 'Khóa thiết bị từ xa, nhập mật khẩu màn hình khóa để mở.',
+  '留言': 'Lời nhắn',
+  '在锁屏显示联系方式和留言，以便拾到者与您联系。': 'Hiển thị thông tin liên hệ và lời nhắn trên màn hình khóa để người nhặt được liên hệ với bạn.',
+  '远程拍照': 'Chụp ảnh từ xa',
+  '在锁屏连续 2 次输入错误密码，前置摄像头自动拍照。': 'Nếu nhập sai mật khẩu 2 lần liên tiếp trên màn hình khóa, camera trước sẽ tự động chụp ảnh.',
+  '在锁屏连续2次输入错误密码，前置摄像头自动拍照。': 'Nếu nhập sai mật khẩu 2 lần liên tiếp trên màn hình khóa, camera trước sẽ tự động chụp ảnh.',
+  '下一步': 'Tiếp theo',
+  '备份联系人、短信、日程等支持自动同步的数据至云服务。': 'Sao lưu danh bạ, tin nhắn, lịch trình và các dữ liệu hỗ trợ đồng bộ tự động lên Cloud.',
+  '将联系人、短信等支持自动同步的数据备份至云服务。': 'Sao lưu danh bạ, tin nhắn và các dữ liệu hỗ trợ đồng bộ tự động lên Cloud.',
+  '停用NFC': 'Tắt NFC',
+  '停用 NFC': 'Tắt NFC',
+  '设备不可作为虚拟卡片使用银行卡、交通卡、门禁卡。': 'Thiết bị sẽ không thể dùng làm thẻ ảo cho thẻ ngân hàng, thẻ giao thông hoặc thẻ ra vào.',
+  '持续追踪': 'Theo dõi liên tục',
+  '持续定位设备，您可在地图上查看设备移动轨迹。': 'Liên tục định vị thiết bị, bạn có thể xem lộ trình di chuyển của thiết bị trên bản đồ.',
+  '恢复出厂设置': 'Khôi phục cài đặt gốc',
+  '此设备上的所有设置和内容将永久性清除。': 'Mọi cài đặt và nội dung trên thiết bị này sẽ bị xóa vĩnh viễn.',
+  '仍可定位设备': 'Vẫn có thể định vị thiết bị',
+  '您仍可定位此设备，但无法对设备进行响铃、备份数据、开启丢失模式等操作。': 'Bạn vẫn có thể định vị thiết bị này, nhưng không thể đổ chuông, sao lưu dữ liệu hay bật Chế độ mất.',
+  '激活时需要密码': 'Cần mật khẩu khi kích hoạt',
+  '系统加密保护中，重新激活设备需输入 vivo 账号密码或锁屏密码。': 'Hệ thống đang được mã hóa bảo vệ, cần nhập mật khẩu tài khoản vivo hoặc mật khẩu màn hình khóa để kích hoạt lại.',
+  '系统加密保护中，重新激活设备需输入vivo账号密码或锁屏密码。': 'Hệ thống đang được mã hóa bảo vệ, cần nhập mật khẩu tài khoản vivo hoặc mật khẩu màn hình khóa để kích hoạt lại.',
+  '位置共享，安全守护': 'Chia sẻ vị trí, bảo vệ an toàn',
+  '与亲友共享你的位置': 'Chia sẻ vị trí của bạn với người thân và bạn bè',
+  '此功能仅在设备离线时使用。': 'Tính năng này chỉ dùng khi thiết bị ngoại tuyến.',
+  '此功能仅在设备离线时使用': 'Tính năng này chỉ dùng khi thiết bị ngoại tuyến',
+  '设备详情': 'Chi tiết thiết bị',
+  '上线提醒': 'Nhắc khi trực tuyến',
+  '定位成功': 'Định vị thành công',
+  '定位失败': 'Định vị thất bại',
+  '正在定位...': 'Đang định vị...',
+  '正在定位': 'Đang định vị',
+  'SIM 卡': 'Thẻ SIM',
+  'SIM卡': 'Thẻ SIM',
+  '丢失模式': 'Chế độ mất',
+  '退出丢失模式': 'Thoát chế độ mất',
+  '停止响铃': 'Dừng phát âm thanh',
+  '响铃中': 'Đang đổ chuông',
+  '已离线': 'Đã ngoại tuyến',
+  '已在线': 'Đang trực tuyến',
   '正在加载...': 'Đang tải...',
   '加载中...': 'Đang tải...',
   '暂无数据': 'Không có dữ liệu',
-  '暂无内容': 'Không có nội dung'
+  '暂无内容': 'Không có nội dung',
+  // lunar calendar days, months, and 24 solar terms (kept in priority phrases for compound labels like "Ngày của Cha/夏至")
+  '初一': 'Mùng 1', '初二': 'Mùng 2', '初三': 'Mùng 3', '初四': 'Mùng 4', '初五': 'Mùng 5',
+  '初六': 'Mùng 6', '初七': 'Mùng 7', '初八': 'Mùng 8', '初九': 'Mùng 9', '初十': 'Mùng 10',
+  '十一': '11', '十二': '12', '十三': '13', '十四': '14', '十五': '15',
+  '十六': '16', '十七': '17', '十八': '18', '十九': '19', '二十': '20',
+  '廿一': '21', '廿二': '22', '廿三': '23', '廿四': '24', '廿五': '25',
+  '廿六': '26', '廿七': '27', '廿八': '28', '廿九': '29', '三十': '30',
+  '闰正月': 'Tháng 1 (N)', '闰一月': 'Tháng 1 (N)', '闰二月': 'Tháng 2 (N)', '闰三月': 'Tháng 3 (N)',
+  '闰四月': 'Tháng 4 (N)', '闰五月': 'Tháng 5 (N)', '闰六月': 'Tháng 6 (N)', '闰七月': 'Tháng 7 (N)',
+  '闰八月': 'Tháng 8 (N)', '闰九月': 'Tháng 9 (N)', '闰十月': 'Tháng 10 (N)',
+  '闰冬月': 'Tháng 11 (N)', '闰十一月': 'Tháng 11 (N)', '闰腊月': 'Tháng 12 (N)', '闰十二月': 'Tháng 12 (N)',
+  '正月': 'Tháng 1', '二月': 'Tháng 2', '三月': 'Tháng 3', '四月': 'Tháng 4', '五月': 'Tháng 5',
+  '六月': 'Tháng 6', '七月': 'Tháng 7', '八月': 'Tháng 8', '九月': 'Tháng 9', '十月': 'Tháng 10',
+  '冬月': 'Tháng 11', '腊月': 'Tháng 12',
+  '清明tiết': 'Tiết Thanh minh', '清明节': 'Tết Thanh minh',
+  '小寒': 'Tiểu hàn', '大寒': 'Đại hàn', '立春': 'Lập xuân', '雨水': 'Vũ thủy',
+  '惊蛰': 'Kinh trập', '春分': 'Xuân phân', '清明': 'Thanh minh', '谷雨': 'Cốc vũ',
+  '立夏': 'Lập hạ', '小满': 'Tiểu mãn', '芒种': 'Mang chủng', '夏至': 'Hạ chí',
+  '小暑': 'Tiểu thử', '大暑': 'Đại thử', '立秋': 'Lập thu', '处暑': 'Xử thử',
+  '白露': 'Bạch lộ', '秋分': 'Thu phân', '寒露': 'Hàn lộ', '霜降': 'Sương giáng',
+  '立冬': 'Lập đông', '小雪': 'Tiểu tuyết', '大雪': 'Đại tuyết', '冬至': 'Đông chí',
+  // week/day headers (including broken substring(2) of "Thứ" + CJK weekday in Week view)
+  'ứ日': 'CN', 'ứ一': 'T2', 'ứ二': 'T3', 'ứ三': 'T4', 'ứ四': 'T5', 'ứ五': 'T6', 'ứ六': 'T7',
+  'Thứ 日': 'Chủ nhật', 'Thứ 一': 'Thứ 2', 'Thứ 二': 'Thứ 3', 'Thứ 三': 'Thứ 4', 'Thứ 四': 'Thứ 5', 'Thứ 五': 'Thứ 6', 'Thứ 六': 'Thứ 7',
+  'Thứ日': 'Chủ nhật', 'Thứ一': 'Thứ 2', 'Thứ二': 'Thứ 3', 'Thứ三': 'Thứ 4', 'Thứ四': 'Thứ 5', 'Thứ五': 'Thứ 6', 'Thứ六': 'Thứ 7',
+  '周日': 'CN', '周一': 'T2', '周二': 'T3', '周三': 'T4', '周四': 'T5', '周五': 'T6', '周六': 'T7',
+  '星期日': 'Chủ nhật', '星期天': 'Chủ nhật', '星期一': 'Thứ 2', '星期二': 'Thứ 3', '星期三': 'Thứ 4', '星期四': 'Thứ 5', '星期五': 'Thứ 6', '星期六': 'Thứ 7'
 };
 
 const fullMap = new Map();
-for (const [k, v] of Object.entries(runtimeExtras)) fullMap.set(k, v);
 for (const [k, v] of Object.entries(baseDict)) fullMap.set(k, v);
+for (const [k, v] of Object.entries(runtimeExtras)) fullMap.set(k, v);
 for (const [k, v] of Object.entries(customDict)) fullMap.set(k, v);
 
 // 2. Open source ASAR
@@ -340,10 +424,18 @@ const runtimeScript = `(function(){
       .slice(0, 1200)
   );
 
+  var SINGLE_CHAR_EXACT = { '休': 'Nghỉ', '班': 'Làm' };
+  var GAN_MAP = {'甲':'Giáp','乙':'Ất','丙':'Bính','丁':'Đinh','戊':'Mậu','己':'Kỷ','庚':'Canh','辛':'Tân','壬':'Nhâm','癸':'Quý'};
+  var ZHI_MAP = {'子':'Tý','丑':'Sửu','寅':'Dần','卯':'Mão','辰':'Thìn','巳':'Tỵ','午':'Ngọ','未':'Mùi','申':'Thân','酉':'Dậu','戌':'Tuất','亥':'Hợi'};
+
   function translateStr(raw) {
     if (!raw || !CJK.test(raw) || PATH_GUARD.test(raw)) return raw;
     var trimmed = raw.trim();
+    if (SINGLE_CHAR_EXACT[trimmed]) return raw.replace(trimmed, SINGLE_CHAR_EXACT[trimmed]);
     if (DICT[trimmed]) return raw.replace(trimmed, DICT[trimmed]);
+    // translate lunar Can-Chi year headers like "丙午马Năm" -> "Năm Bính Ngọ"
+    var ccM = trimmed.match(/^([甲乙丙丁戊己庚辛壬癸])([子丑寅卯辰巳午未申酉戌亥])[鼠牛虎兔龙蛇马羊猴鸡狗猪]?(?:Năm|年)$/);
+    if (ccM) return raw.replace(trimmed, 'Năm ' + GAN_MAP[ccM[1]] + ' ' + ZHI_MAP[ccM[2]]);
     // Match labels with trailing counters like "所有联系人 (8)" or "号码黑名单 (3)"
     var cntM = trimmed.match(/^(.+?)(\\s*[\\(（]\\d+[\\)）])$/);
     if (cntM) {
@@ -352,6 +444,9 @@ const runtimeScript = `(function(){
     }
     var s = raw;
     s = s.replace(/搜索\\s*([^\\s的]+)\\s*的文件/g, 'Tìm tệp của $1');
+    s = s.replace(/为\\s*[“"]([^”"]+)[”"]\\s*开启丢失模式/g, 'Bật Chế độ mất cho "$1"');
+    s = s.replace(/清除\\s*[“"]([^”"]+)[”"]\\s*的全部数据/g, 'Xóa toàn bộ dữ liệu của "$1"');
+    s = s.replace(/指令记录保存\\s*(\\d+)\\s*天/g, 'Lịch sử lệnh được lưu $1 ngày');
     s = s.replace(/(\\|\\s*)(安装包|图片|视频|音频|文档|压缩包|微信|其他|下载|截屏|录屏|相册|相机)/g, function(_, sep, cat){
       return sep + (CAT_MAP[cat] || cat);
     });
@@ -445,7 +540,11 @@ const runtimeScript = `(function(){
       '.expose-left, .list-text, .v-list-item .expose-left { min-width: 0 !important; }',
       '.list-text-explain, .list-text-desc, .v-list-item .list-text-explain { white-space: normal !important; overflow-wrap: break-word !important; text-overflow: unset !important; }',
       '.upload .upload-wrapper .upload-btn { width: auto !important; min-width: 92px !important; padding: 0 12px !important; white-space: nowrap !important; flex-shrink: 0 !important; }',
-      '.upload .support-type { min-width: 0 !important; white-space: normal !important; overflow-wrap: break-word !important; }'
+      '.upload .support-type { min-width: 0 !important; white-space: normal !important; overflow-wrap: break-word !important; }',
+      '#calendarMonthView .day-css .dateTitle-css, .calendar-month-css .day-css .dateTitle-css { display: flex !important; align-items: center !important; flex-wrap: nowrap !important; gap: 5px !important; }',
+      '#calendarMonthView .day-css .dateTitle-css .filDay, .calendar-month-css .day-css .dateTitle-css .filDay, #calendarMonthView .day-css .dateTitle-css .workFreeColor, .calendar-month-css .day-css .dateTitle-css .workFreeColor { position: static !important; left: auto !important; right: auto !important; top: auto !important; margin: 0 !important; transform: none !important; white-space: nowrap !important; flex-shrink: 0 !important; }',
+      '#calendarMonthView .workFreeColor.workCircle, .calendar-month-css .workFreeColor.workCircle, #containerWeek .header .day-css .isWork { width: auto !important; min-width: 18px !important; height: 16px !important; line-height: 16px !important; padding: 0 5px !important; border-radius: 999px !important; font-size: 11px !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; }',
+      '#calendarMonthView .workFreeColor:not(.workCircle), .calendar-month-css .workFreeColor:not(.workCircle) { font-size: 11px !important; }'
     ].join('\\n');
     (document.head || document.documentElement).appendChild(st);
   }
@@ -805,6 +904,10 @@ function patchJsCode(code) {
     [
       /`永久删除 (\$\{[^}]+\}) 张连拍照片？`/g,
       '`Xóa vĩnh viễn $1 ảnh chụp liên tiếp?`'
+    ],
+    [
+      /`农历每年\((\$\{[^}]+\})(\$\{[^}]+\})\)`/g,
+      '`Âm lịch hằng năm ($1 $2)`'
     ]
   ];
   for (const [re, rep] of templatePatches) {
@@ -823,6 +926,7 @@ function patchJsCode(code) {
     ['"Đã xóa gần đây"', '"Thùng rác"'],
     ['"Đã xoá gần đây"', '"Thùng rác"'],
     ['"Chặn làm phiền"', '"Chặn spam"'],
+    ['"Ba mươi"', '"30"'],
     ['\'Thay đổi\'', '\'Đổi\''],
     ['\'Ghi chú Origin\'', '\'Ghi chú\''],
     ['\'Trình ghi âm\'', '\'Ghi âm\''],
@@ -830,7 +934,8 @@ function patchJsCode(code) {
     ['\'Phản chiếu điện thoại\'', '\'Chiếu màn hình\''],
     ['\'Đã xóa gần đây\'', '\'Thùng rác\''],
     ['\'Đã xoá gần đây\'', '\'Thùng rác\''],
-    ['\'Chặn làm phiền\'', '\'Chặn spam\'']
+    ['\'Chặn làm phiền\'', '\'Chặn spam\''],
+    ['\'Ba mươi\'', '\'30\'']
   ];
   for (const [fromLit, toLit] of viShortRefinements) {
     if (out.includes(fromLit)) {
@@ -843,6 +948,73 @@ function patchJsCode(code) {
   out = out.replace(/(["'])((?:\\n|\s)*)Đã x[oó]a gần đây((?:\\n|\s)*)\1/g, '$1$2Thùng rác$3$1');
   out = out.replace(/trong "Đã xóa gần đây"/g, 'trong "Thùng rác"');
   if (out !== beforeTrimmed) replacedCount++;
+
+  // fifth pass: replace China holiday tables & China work/free schedule with Vietnam calendar (from HolidayCountPro)
+  if (out.includes('lfestival') || out.includes('getWorkOrFreeDay(')) {
+    const vnFestivalObj = JSON.stringify({
+      '1-1': { title: 'Tết Dương lịch' },
+      '2-14': { title: 'Lễ Tình nhân (Valentine)' },
+      '2-27': { title: 'Ngày Thầy thuốc Việt Nam' },
+      '3-8': { title: 'Quốc tế Phụ nữ' },
+      '3-26': { title: 'Ngày thành lập Đoàn TNCS' },
+      '4-1': { title: 'Cá tháng Tư' },
+      '4-21': { title: 'Ngày Sách và Văn hóa đọc' },
+      '4-22': { title: 'Ngày Trái Đất' },
+      '4-30': { title: 'Ngày Giải phóng miền Nam' },
+      '5-1': { title: 'Quốc tế Lao động' },
+      '6-1': { title: 'Quốc tế Thiếu nhi' },
+      '6-28': { title: 'Ngày Gia đình Việt Nam' },
+      '7-27': { title: 'Ngày Thương binh Liệt sĩ' },
+      '9-2': { title: 'Quốc khánh' },
+      '10-10': { title: 'Ngày Giải phóng Thủ đô' },
+      '10-13': { title: 'Ngày Doanh nhân Việt Nam' },
+      '10-20': { title: 'Ngày Phụ nữ Việt Nam' },
+      '10-31': { title: 'Halloween' },
+      '11-11': { title: 'Ngày Độc thân 11/11' },
+      '11-19': { title: 'Quốc tế Nam giới' },
+      '11-20': { title: 'Ngày Nhà giáo Việt Nam' },
+      '12-22': { title: 'Ngày thành lập Quân đội Nhân dân' },
+      '12-25': { title: 'Giáng sinh' },
+      '12-31': { title: 'Đêm Giao thừa dương lịch' }
+    });
+    const vnLfestivalObj = JSON.stringify({
+      '12-30': { title: 'Giao thừa' },
+      '1-1': { title: 'Tết Nguyên Đán' },
+      '1-15': { title: 'Rằm tháng Giêng' },
+      '3-3': { title: 'Tết Hàn Thực' },
+      '3-10': { title: 'Giỗ Tổ Hùng Vương' },
+      '5-5': { title: 'Tết Đoan Ngọ' },
+      '7-15': { title: 'Lễ Vu Lan' },
+      '8-15': { title: 'Tết Trung Thu' },
+      '12-23': { title: 'Ông Công Ông Táo' }
+    });
+    const beforeCal = out;
+    // object-literal form: festival:{...},lfestival:{...}
+    out = out.replace(
+      /festival:\{(?:[^{}]|\{[^{}]*\})*\},lfestival:\{(?:[^{}]|\{[^{}]*\})*\}/g,
+      `festival:${vnFestivalObj},lfestival:${vnLfestivalObj}`
+    );
+    // class-field assignment form: t.festival={...},t.lfestival={...}
+    out = out.replace(
+      /([a-zA-Z_$][\w$]*)\.festival=\{(?:[^{}]|\{[^{}]*\})*\},\1\.lfestival=\{(?:[^{}]|\{[^{}]*\})*\}/g,
+      `$1.festival=${vnFestivalObj},$1.lfestival=${vnLfestivalObj}`
+    );
+    // replace Thanksgiving-only check to also include Black Friday (4th Friday of November)
+    out = out.replace(
+      /([a-zA-Z_$][\w$]*)&&11===\1&&4===([a-zA-Z_$][\w$]*)&&4===([a-zA-Z_$][\w$]*)&&\(([a-zA-Z_$][\w$]*)="(?:Lễ Tạ ơn|感恩节)"\)/g,
+      '$1&&11===$1&&4===$2&&5===$3&&($4="Black Friday")'
+    );
+    // replace China statutory work/free days with Vietnam official public holidays
+    out = out.replace(
+      /getWorkOrFreeDay\(([a-zA-Z_$][\w$]*),([a-zA-Z_$][\w$]*),([a-zA-Z_$][\w$]*)\)\{[^{}]*forEach\([^)]*=>\{[^{}]*\}\)[^{}]*forEach\([^)]*=>\{[^{}]*\}\)[^{}]*\}/g,
+      'getWorkOrFreeDay($1,$2,$3){if(!$1)return"";var _p=String($1).split("."),_y=Number(_p[0]),_d=Number(_p[1]);if(!_y||!_d)return"";var _t=new Date(_y,0,_d),_m=_t.getMonth()+1,_day=_t.getDate();if((_m===1&&_day===1)||(_m===4&&_day===30)||(_m===5&&_day===1)||(_m===9&&_day===2))return"Nghỉ";try{var _lu=this.solar2lunar(_y,_m,_day);if(_lu&&!_lu.isLeap&&((_lu.lMonth===3&&_lu.lDay===10)||(_lu.lMonth===1&&_lu.lDay>=1&&_lu.lDay<=5)))return"Nghỉ"}catch(_e){}return""}'
+    );
+    // clear all 24 Chinese solar terms so only Vietnam & international holidays appear
+    const emptySolarTerms = JSON.stringify(Array(24).fill(''));
+    out = out.replace(/solarTerm:\[[^\]]*\]/g, `solarTerm:${emptySolarTerms}`);
+    out = out.replace(/([a-zA-Z_$][\w$]*)\.solarTerm=\[[^\]]*\]/g, `$1.solarTerm=${emptySolarTerms}`);
+    if (out !== beforeCal) replacedCount++;
+  }
 
   return { code: out, replacedCount };
 }
@@ -892,7 +1064,7 @@ for (const { path: p, node } of allFiles) {
   } else if (p.endsWith('.js')) {
     const code = readAsarFile(p).toString('utf8');
     const isMain = p === 'dist/electron/main.js';
-    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền');
+    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền') || code.includes('Ba mươi') || code.includes('lfestival') || code.includes('getWorkOrFreeDay(');
     if (!isMain && !cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
     let { code: patched, replacedCount } = patchJsCode(code);
 
