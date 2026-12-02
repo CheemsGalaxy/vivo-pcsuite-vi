@@ -246,6 +246,41 @@ function readAsarFile(relPath) {
   return buf;
 }
 
+// pull untouched main.js from _backup when versions match so re-patching heals prior main.js edits
+function readCleanMainFromBackup() {
+  try {
+    const bakAsarPath = path.join(installDir, '_backup', 'app.asar');
+    if (!fs.existsSync(bakAsarPath)) return null;
+    const curPkgBuf = readAsarFile('package.json');
+    const curVer = curPkgBuf ? JSON.parse(curPkgBuf.toString('utf8')).version : null;
+    const bFd = fs.openSync(bakAsarPath, 'r');
+    try {
+      const bsb = Buffer.alloc(16);
+      fs.readSync(bFd, bsb, 0, 16, 0);
+      const bHdrSize = bsb.readUInt32LE(4), bStrSize = bsb.readUInt32LE(12), bBase = 8 + bHdrSize;
+      const bHdrBuf = Buffer.alloc(bStrSize);
+      fs.readSync(bFd, bHdrBuf, 0, bStrSize, 16);
+      const bHdr = JSON.parse(bHdrBuf.toString('utf8'));
+      const readBak = (rel) => {
+        const nd = getNode(bHdr, rel);
+        if (!nd) return null;
+        const bf = Buffer.alloc(Number(nd.size));
+        fs.readSync(bFd, bf, 0, bf.length, bBase + Number(nd.offset));
+        return bf;
+      };
+      const bakPkgBuf = readBak('package.json');
+      const bakVer = bakPkgBuf ? JSON.parse(bakPkgBuf.toString('utf8')).version : null;
+      if (curVer && bakVer && curVer !== bakVer) return null;
+      const bakMain = readBak('dist/electron/main.js');
+      return bakMain ? bakMain.toString('utf8') : null;
+    } finally {
+      fs.closeSync(bFd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 function listFiles(node, prefix = '', out = []) {
   if (node.files) {
     for (const [k, v] of Object.entries(node.files)) {
@@ -1062,18 +1097,23 @@ for (const { path: p, node } of allFiles) {
     }
     if (changed) { replacements.set(p, Buffer.from(html, 'utf8')); filesPatched++; }
   } else if (p.endsWith('.js')) {
-    const code = readAsarFile(p).toString('utf8');
     const isMain = p === 'dist/electron/main.js';
-    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền') || code.includes('Ba mươi') || code.includes('lfestival') || code.includes('getWorkOrFreeDay(');
-    if (!isMain && !cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
-    let { code: patched, replacedCount } = patchJsCode(code);
-
-    // Inject global Electron web-contents-created hook into main.js for remote Cloud webviews (yun.vivo.com.cn)
-    if (isMain && !patched.includes('__VIVO_VI_WEBCONTENTS_HOOK__')) {
-      const hookSnippet = `\n;(function(){if(global.__VIVO_VI_WEBCONTENTS_HOOK__)return;global.__VIVO_VI_WEBCONTENTS_HOOK__=true;try{var e=require("electron"),f=require("fs"),p=require("path"),s=null;function g(){if(s!==null)return s;try{s=f.readFileSync(p.join(__dirname,"vi_runtime_l10n.js"),"utf8")}catch(r){s=""}return s}e.app&&e.app.on("web-contents-created",function(_,c){function inj(){try{if(c.isDestroyed())return;var u=c.getURL()||"";if(!/^https?:\\/\\//i.test(u))return;var code=g();if(code)c.executeJavaScript(code,true).catch(function(){})}catch(r){}}c.on("dom-ready",inj);c.on("did-finish-load",inj);c.on("did-navigate-in-page",inj)})}catch(r){}})();\n`;
-      patched += hookSnippet;
-      replacedCount++;
+    if (isMain) {
+      // never run UI string replacements on Electron main.js; only append the isolated web-contents hook
+      let mainCode = readCleanMainFromBackup() || readAsarFile(p).toString('utf8');
+      mainCode = mainCode.replace(/\r?\n?;(?:\(function\(\)|\(\(\)=>)\{if\(global\.__VIVO_VI_WEBCONTENTS_HOOK__\)return;[\s\S]*?\}\)\(\);\r?\n?$/, '');
+      const hookSnippet = `\n;(()=>{if(global.__VIVO_VI_WEBCONTENTS_HOOK__)return;global.__VIVO_VI_WEBCONTENTS_HOOK__=true;try{const {app}=require("electron"),fs=require("fs"),path=require("path");let cached=null;const getCode=()=>{if(cached!==null)return cached;try{cached=fs.readFileSync(path.join(__dirname,"vi_runtime_l10n.js"),"utf8");}catch(e){cached="";}return cached;};if(app&&typeof app.on==="function"){app.on("web-contents-created",(_,wc)=>{const inject=()=>{try{if(!wc||wc.isDestroyed())return;const url=wc.getURL()||"";if(!/^https?:\\/\\//i.test(url))return;const code=getCode();if(code)wc.executeJavaScript(code,true).catch(()=>{});}catch(e){}};wc.on("dom-ready",inject);wc.on("did-finish-load",inject);wc.on("did-navigate-in-page",inject);});}}catch(e){}})();\n`;
+      const patchedMain = mainCode + hookSnippet;
+      new vm.Script(patchedMain);
+      replacements.set(p, Buffer.from(patchedMain, 'utf8'));
+      filesPatched++;
+      stringsReplaced++;
+      continue;
     }
+    const code = readAsarFile(p).toString('utf8');
+    const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền') || code.includes('Ba mươi') || code.includes('lfestival') || code.includes('getWorkOrFreeDay(');
+    if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
+    const { code: patched, replacedCount } = patchJsCode(code);
 
     if (replacedCount > 0) {
       new vm.Script(patched);
@@ -1354,8 +1394,37 @@ function patchQtBinaryInPlace(relPath) {
 
   targetMeta.copy(buf, zhNode.pos + 4);
   if (zh2Node) targetMeta.copy(buf, zh2Node.pos + 4);
+
+  // widen IsNeedToSendToPhone printable range from ASCII (0x20..0x7E) to Unicode BMP (<=0xFFFF) so UniKey/EVKey chars aren't double-sent as KeyCodeEvent
+  let imePatchedMsg = '';
+  if (relPath.endsWith('vivoScreen.exe') || relPath.endsWith('PCMode.exe')) {
+    const findAob = (pat) => {
+      const toks = pat.split(' ').map(t => (t === '??' ? -1 : parseInt(t, 16)));
+      const hits = [];
+      for (let i = 0; i <= buf.length - toks.length; i++) {
+        let ok = true;
+        for (let j = 0; j < toks.length; j++) {
+          if (toks[j] !== -1 && buf[i + j] !== toks[j]) { ok = false; break; }
+        }
+        if (ok) hits.push(i);
+      }
+      return hits;
+    };
+    const origAob = '83 3e 00 0f 85 ?? ?? ?? ?? 83 c0 e0 83 f8 5e 0f 87 ?? ?? ?? ?? 84 c9';
+    const doneAob = '83 3e 00 0f 85 ?? ?? ?? ?? 3d ff ff 00 00 90 0f 87 ?? ?? ?? ?? 84 c9';
+    const hits = findAob(origAob);
+    if (hits.length === 1) {
+      Buffer.from('3dffff000090', 'hex').copy(buf, hits[0] + 9);
+      imePatchedMsg = `, da va AOB Unicode IME @0x${(hits[0] + 9).toString(16)}`;
+    } else if (findAob(doneAob).length === 1) {
+      imePatchedMsg = ', AOB Unicode IME da va san';
+    } else {
+      imePatchedMsg = `, bo qua AOB Unicode IME (khop ${hits.length} vi tri)`;
+    }
+  }
+
   fs.writeFileSync(fullPath, buf);
-  console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi)`);
+  console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi${imePatchedMsg})`);
 }
 
 for (const rel of ['vivoScreen\\vivoScreen.exe', 'vivoScreen\\PCMode.exe', 'vivoCamera\\vCamera_core.dll']) {
