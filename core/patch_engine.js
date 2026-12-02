@@ -1394,37 +1394,8 @@ function patchQtBinaryInPlace(relPath) {
 
   targetMeta.copy(buf, zhNode.pos + 4);
   if (zh2Node) targetMeta.copy(buf, zh2Node.pos + 4);
-
-  // widen IsNeedToSendToPhone printable range from ASCII (0x20..0x7E) to Unicode BMP (<=0xFFFF) so UniKey/EVKey chars aren't double-sent as KeyCodeEvent
-  let imePatchedMsg = '';
-  if (relPath.endsWith('vivoScreen.exe') || relPath.endsWith('PCMode.exe')) {
-    const findAob = (pat) => {
-      const toks = pat.split(' ').map(t => (t === '??' ? -1 : parseInt(t, 16)));
-      const hits = [];
-      for (let i = 0; i <= buf.length - toks.length; i++) {
-        let ok = true;
-        for (let j = 0; j < toks.length; j++) {
-          if (toks[j] !== -1 && buf[i + j] !== toks[j]) { ok = false; break; }
-        }
-        if (ok) hits.push(i);
-      }
-      return hits;
-    };
-    const origAob = '83 3e 00 0f 85 ?? ?? ?? ?? 83 c0 e0 83 f8 5e 0f 87 ?? ?? ?? ?? 84 c9';
-    const doneAob = '83 3e 00 0f 85 ?? ?? ?? ?? 3d ff ff 00 00 90 0f 87 ?? ?? ?? ?? 84 c9';
-    const hits = findAob(origAob);
-    if (hits.length === 1) {
-      Buffer.from('3dffff000090', 'hex').copy(buf, hits[0] + 9);
-      imePatchedMsg = `, da va AOB Unicode IME @0x${(hits[0] + 9).toString(16)}`;
-    } else if (findAob(doneAob).length === 1) {
-      imePatchedMsg = ', AOB Unicode IME da va san';
-    } else {
-      imePatchedMsg = `, bo qua AOB Unicode IME (khop ${hits.length} vi tri)`;
-    }
-  }
-
   fs.writeFileSync(fullPath, buf);
-  console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi${imePatchedMsg})`);
+  console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi)`);
 }
 
 for (const rel of ['vivoScreen\\vivoScreen.exe', 'vivoScreen\\PCMode.exe', 'vivoCamera\\vCamera_core.dll']) {
