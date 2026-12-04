@@ -1,0 +1,896 @@
+import { ScrollView, LineEdit } from "std-widgets.slint";
+
+export struct ScriptRow {
+    file_name: string,
+    title: string,
+    description: string,
+    button_label: string,
+    style_kind: int, // 0 = neutral, 1 = primary blue, 2 = danger red
+    show_play: bool,
+}
+
+export struct LogEntry {
+    time: string,
+    tag: string,
+    message: string,
+    level: int, // 0 = info, 1 = ok, 2 = warn, 3 = error, 4 = run
+}
+
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 6px;
+    background: active ? #252932 : (touch.has-hover ? #1e2128 : transparent);
+
+    Rectangle {
+        visible: active;
+        x: 0px;
+        y: 8px;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: #3b82f6;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 16px;
+                height: 16px;
+                colorize: active ? #60a5fa : #9ca3af;
+                image-fit: contain;
+            }
+        }
+        Text {
+            text: label;
+            color: active ? #f3f4f6 : #cbd5e1;
+            font-size: 13px;
+            font-weight: active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <int> style_kind: 0; // 0 = dark neutral, 1 = primary blue, 2 = danger red
+    in property <bool> enabled: true;
+    in property <bool> has-icon: false;
+    in property <image> icon;
+    callback clicked();
+
+    height: 28px;
+    min-width: 92px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: !enabled ? #2a2d34 :
+        style_kind == 1 ? #2563eb :
+        style_kind == 2 ? #7f1d1d : #373c46;
+    background: !enabled ? #1c1f24 :
+        style_kind == 1 ? (touch.pressed ? #1d4ed8 : touch.has-hover ? #2563eb : #0284c7) :
+        style_kind == 2 ? (touch.pressed ? #450a0a : touch.has-hover ? #7f1d1d : #4c1d24) :
+        (touch.pressed ? #1f232a : touch.has-hover ? #323741 : #262a32);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+
+        if has-icon : VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 13px;
+                height: 13px;
+                colorize: !enabled ? #6b7280 :
+                    style_kind == 1 ? #ffffff :
+                    style_kind == 2 ? #fca5a5 : #e5e7eb;
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: label;
+            color: !enabled ? #6b7280 :
+                style_kind == 1 ? #ffffff :
+                style_kind == 2 ? #fca5a5 : #e5e7eb;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.0.0";
+    icon: @image-url("icons/app.png");
+    preferred-width: 980px;
+    preferred-height: 620px;
+    min-width: 820px;
+    min-height: 520px;
+    background: #14161a;
+    default-font-family: "Segoe UI";
+
+    in-out property <int> active-tab: 1;
+    in property <[ScriptRow]> scripts: [];
+    in property <[LogEntry]> log-entries: [];
+    in-out property <int> log-count: 0;
+    in-out property <bool> log-expanded: false;
+    in-out property <string> log-feedback: "";
+    in-out property <string> install-dir: "C:\\Program Files (x86)\\pcsuite";
+    in property <string> device-status: "Đang kiểm tra...";
+    in property <bool> device-connected: false;
+    in property <string> app-installed-text: "Đang kiểm tra...";
+    in property <string> backup-status-text: "Đang kiểm tra...";
+    in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
+    in property <string> toolkit-dir: "";
+    in-out property <bool> is-busy: false;
+    in-out property <bool> confirm-clean-visible: false;
+    in-out property <string> installer-ready-path: "";
+
+    callback run-script(string);
+    callback run-quick-all();
+    callback confirm-clean-all();
+    callback open-installer(string);
+    callback clear-log();
+    callback copy-log();
+    callback export-log();
+    callback refresh-status();
+    callback open-folder(string);
+    callback open-url(string);
+
+    public function scroll-log-to-bottom() {
+        if (log-scroll.content-height > log-scroll.visible-height) {
+            log-scroll.content-y = log-scroll.visible-height - log-scroll.content-height;
+        }
+    }
+
+    HorizontalLayout {
+        // Left Sidebar
+        Rectangle {
+            width: 224px;
+            background: #181a1f;
+
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                height: 100%;
+                background: #272a32;
+            }
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+
+                Text {
+                    text: "TRANG CHỦ & CÔNG CỤ";
+                    color: #6b7280;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    height: 24px;
+                    vertical-alignment: center;
+                }
+
+                NavItem {
+                    icon: @image-url("icons/home.svg");
+                    label: "Tổng quan & Trạng thái";
+                    active: active-tab == 0;
+                    clicked => { active-tab = 0; }
+                }
+                NavItem {
+                    icon: @image-url("icons/terminal.svg");
+                    label: "Danh sách Tiện ích";
+                    active: active-tab == 1;
+                    clicked => { active-tab = 1; }
+                }
+                NavItem {
+                    icon: @image-url("icons/folder.svg");
+                    label: "Trình quản lý tệp";
+                    active: active-tab == 2;
+                    clicked => { active-tab = 2; }
+                }
+
+                Rectangle { height: 12px; }
+
+                Text {
+                    text: "TỐI ƯU & HỆ THỐNG";
+                    color: #6b7280;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    height: 24px;
+                    vertical-alignment: center;
+                }
+
+                NavItem {
+                    icon: @image-url("icons/trash.svg");
+                    label: "Dọn dẹp Cache";
+                    active: active-tab == 3;
+                    clicked => { active-tab = 3; }
+                }
+                NavItem {
+                    icon: @image-url("icons/settings.svg");
+                    label: "Cài đặt & Cập nhật";
+                    active: active-tab == 4;
+                    clicked => { active-tab = 4; }
+                }
+                NavItem {
+                    icon: @image-url("icons/info.svg");
+                    label: "Hướng dẫn & Thông tin";
+                    active: active-tab == 5;
+                    clicked => { active-tab = 5; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 8px;
+
+                    Text {
+                        text: "v1.0.0 - Rust/Slint";
+                        color: #9ca3af;
+                        font-size: 12px;
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Trạng thái:";
+                            color: #9ca3af;
+                            font-size: 12px;
+                        }
+                        Text {
+                            text: device-status;
+                            color: device-connected ? #4ade80 : #fbbf24;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Content Area
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            horizontal-stretch: 1;
+
+            // Top Breadcrumb & Quick Run Bar
+            HorizontalLayout {
+                height: 32px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: active-tab == 0 ? "Tổng quan & Trạng thái" :
+                              active-tab == 1 ? "Danh sách Tiện ích" :
+                              active-tab == 2 ? "Trình quản lý tệp" :
+                              active-tab == 3 ? "Dọn dẹp Cache" :
+                              active-tab == 4 ? "Cài đặt & Cập nhật" : "Hướng dẫn & Thông tin";
+                        color: #9ca3af;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: ">";
+                        color: #6b7280;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: active-tab == 0 ? "Kiểm tra hệ thống" :
+                              active-tab == 1 ? "Việt Hóa & Tối ưu" :
+                              active-tab == 2 ? "Thư mục & Cấu hình" :
+                              active-tab == 3 ? "Bộ nhớ đệm" :
+                              active-tab == 4 ? "Tự động hóa" : "Giới thiệu";
+                        color: #f3f4f6;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ActionBtn {
+                    label: is-busy ? "Đang xử lý..." : "Chạy nhanh toàn bộ";
+                    style_kind: 0;
+                    enabled: !is-busy;
+                    clicked => { root.run-quick-all(); }
+                }
+            }
+
+            // Tab 1: Danh sách Tiện ích
+            if active-tab == 1 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 30px;
+                        background: #1d2026;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Text { text: "Tên"; color: #9ca3af; font-size: 12px; width: 225px; vertical-alignment: center; }
+                            Text { text: "Mô tả"; color: #9ca3af; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                            Rectangle { width: 108px; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #272b33; }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            for item[idx] in scripts : Rectangle {
+                                height: 42px;
+                                background: row-touch.has-hover ? #20242c : transparent;
+
+                                row-touch := TouchArea {}
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: item.file_name;
+                                        color: #e5e7eb;
+                                        font-size: 12px;
+                                        font-family: "Consolas";
+                                        width: 220px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text {
+                                            text: item.title;
+                                            color: #f3f4f6;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: item.description;
+                                            color: #9ca3af;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        ActionBtn {
+                                            label: item.button_label;
+                                            style_kind: item.style_kind;
+                                            has-icon: item.show_play;
+                                            icon: @image-url("icons/play.svg");
+                                            width: 106px;
+                                            enabled: !is-busy;
+                                            clicked => { root.run-script(item.file_name); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    width: 100%;
+                                    background: #232730;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Tab 0: Tổng quan & Trạng thái
+            if active-tab == 0 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text { text: "Tình trạng môi trường vivo PC Suite"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+
+                    Rectangle {
+                        height: 140px;
+                        background: #14161a;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #272b33;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                Text { text: "Thư mục làm việc:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                Text { text: toolkit-dir; color: #e5e7eb; font-size: 12.5px; font-family: "Consolas"; overflow: elide; }
+                            }
+                            HorizontalLayout {
+                                Text { text: "Ứng dụng PC Suite:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                Text { text: app-installed-text; color: #e5e7eb; font-size: 12.5px; }
+                            }
+                            HorizontalLayout {
+                                Text { text: "Bản sao lưu gốc:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                Text { text: backup-status-text; color: #e5e7eb; font-size: 12.5px; }
+                            }
+                            HorizontalLayout {
+                                Text { text: "Chế độ chạy:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                Text { text: runtime-mode-text; color: #4ade80; font-size: 12.5px; font-weight: 600; }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        ActionBtn {
+                            label: "Làm mới trạng thái";
+                            style_kind: 1;
+                            has-icon: true;
+                            icon: @image-url("icons/refresh.svg");
+                            enabled: !is-busy;
+                            clicked => { root.refresh-status(); }
+                        }
+                        ActionBtn {
+                            label: "Việt hóa ngay";
+                            style_kind: 0;
+                            has-icon: true;
+                            icon: @image-url("icons/play.svg");
+                            enabled: !is-busy;
+                            clicked => { root.run-script("VIET_HOA"); }
+                        }
+                    }
+                }
+            }
+
+            // Tab 2: Trình quản lý tệp
+            if active-tab == 2 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text { text: "Truy cập nhanh thư mục & tệp cấu hình"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                    Text { text: "Mở nhanh thư mục cài đặt, sao lưu, nhật ký lỗi hoặc file từ điển cá nhân custom_vi.json."; color: #9ca3af; font-size: 12.5px; }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        ActionBtn { label: "Mở thư mục Toolkit"; clicked => { root.open-folder("toolkit"); } }
+                        ActionBtn { label: "Mở custom_vi.json"; style_kind: 1; clicked => { root.open-folder("custom_vi"); } }
+                        ActionBtn { label: "Mở thư mục Cài đặt"; clicked => { root.open-folder("install"); } }
+                        ActionBtn { label: "Mở AppData Log"; clicked => { root.open-folder("applog"); } }
+                    }
+                }
+            }
+
+            // Tab 3: Dọn dẹp Cache
+            if active-tab == 3 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text { text: "Dọn dẹp Cache giao diện tạm"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                    Text { text: "Xóa Cache, Code Cache, GPUCache, DawnCache trong %AppData%\\pcsuite mà không làm mất dữ liệu ghép nối thiết bị."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        ActionBtn { label: "Chạy dọn Cache ngay"; style_kind: 1; enabled: !is-busy; clicked => { root.run-script("DON_CACHE"); } }
+                    }
+                }
+            }
+
+            // Tab 4: Cài đặt & Cập nhật
+            if active-tab == 4 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text { text: "Cấu hình đường dẫn & Tự động hóa"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Thư mục cài vivo PC Suite:"; color: #9ca3af; font-size: 12.5px; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.install-dir;
+                            horizontal-stretch: 1;
+                            font-size: 12.5px;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        ActionBtn { label: "Bật/Tắt Auto-Update"; enabled: !is-busy; clicked => { root.run-script("AUTO_UPDATE"); } }
+                        ActionBtn { label: "Cài Task Scheduler"; enabled: !is-busy; clicked => { root.run-script("TASK_AUTO"); } }
+                        ActionBtn { label: "Tải bản mới nhất"; style_kind: 1; enabled: !is-busy; clicked => { root.run-script("TAI_BAN_MOI"); } }
+                    }
+                }
+            }
+
+            // Tab 5: Hướng dẫn & Thông tin
+            if active-tab == 5 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.0.0"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                    Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
+                    Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        ActionBtn { label: "GitHub Repo"; style_kind: 1; clicked => { root.open-url("https://github.com/CheemsGalaxy/vivo-pcsuite-vi"); } }
+                        ActionBtn { label: "Discord"; clicked => { root.open-url("https://discord.gg/n7JTT7ssNR"); } }
+                        ActionBtn { label: "YouTube"; clicked => { root.open-url("https://www.youtube.com/@cheemsnogy"); } }
+                    }
+                }
+            }
+
+            // Bottom Modern Console Log Panel
+            Rectangle {
+                height: log-expanded ? 315px : 178px;
+                background: #13161c;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: is-busy ? #2563eb88 : #272b33;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 36px;
+                        background: #1b1f27;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: is-busy ? #38bdf8 : #4ade80;
+                                    }
+                                }
+                                Text {
+                                    text: "CONSOLE LOG";
+                                    color: #e5e7eb;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "(" + log-count + " dòng)";
+                                    color: #64748b;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                                if is-busy : Text {
+                                    text: "Đang thực thi...";
+                                    color: #38bdf8;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                if !is-busy && log-feedback != "" : Text {
+                                    text: "• " + log-feedback;
+                                    color: #4ade80;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Sao chép";
+                                        has-icon: true;
+                                        icon: @image-url("icons/copy.svg");
+                                        height: 24px;
+                                        min-width: 78px;
+                                        clicked => { root.copy-log(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Xuất .txt";
+                                        style_kind: 1;
+                                        has-icon: true;
+                                        icon: @image-url("icons/export.svg");
+                                        height: 24px;
+                                        min-width: 78px;
+                                        clicked => { root.export-log(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: log-expanded ? "Thu gọn" : "Mở rộng";
+                                        has-icon: true;
+                                        icon: @image-url("icons/expand.svg");
+                                        height: 24px;
+                                        min-width: 76px;
+                                        clicked => { root.log-expanded = !root.log-expanded; }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Xóa";
+                                        height: 24px;
+                                        min-width: 48px;
+                                        clicked => { root.clear-log(); }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #272b33; }
+                    }
+
+                    log-scroll := ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 3px;
+                            alignment: start;
+
+                            for entry in log-entries : Rectangle {
+                                border-radius: 4px;
+                                background: entry.level == 3 ? #7f1d1d22 :
+                                            entry.level == 2 ? #78350f20 :
+                                            entry.level == 1 ? #14532d1c : transparent;
+
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 8px;
+                                    padding-top: 3px;
+                                    padding-bottom: 3px;
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    Text {
+                                        text: entry.time;
+                                        color: #64748b;
+                                        font-size: 11.5px;
+                                        font-family: "Consolas";
+                                        width: 58px;
+                                        vertical-alignment: top;
+                                    }
+
+                                    Rectangle {
+                                        width: 46px;
+                                        height: 17px;
+                                        border-radius: 3px;
+                                        background: entry.level == 3 ? #991b1b55 :
+                                                    entry.level == 2 ? #92400e55 :
+                                                    entry.level == 1 ? #16653455 :
+                                                    entry.level == 4 ? #1e40af55 : #33415555;
+                                        Text {
+                                            text: entry.tag;
+                                            color: entry.level == 3 ? #fca5a5 :
+                                                   entry.level == 2 ? #fcd34d :
+                                                   entry.level == 1 ? #86efac :
+                                                   entry.level == 4 ? #93c5fd : #cbd5e1;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            font-family: "Consolas";
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: entry.message;
+                                        color: entry.level == 3 ? #fca5a5 :
+                                               entry.level == 2 ? #fde68a :
+                                               entry.level == 1 ? #bbf7d0 :
+                                               entry.level == 4 ? #bfdbfe : #d1d5db;
+                                        font-size: 12px;
+                                        font-family: "Consolas";
+                                        horizontal-stretch: 1;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-app confirmation modal for 8_Go_Sach_Vivo_PCSuite.bat
+    if confirm-clean-visible : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 440px;
+            height: 190px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #1c1f26;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #374151;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: "Xác nhận gỡ sạch vivo PC Suite";
+                    color: #f87171;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Thao tác này sẽ gỡ ứng dụng, dịch vụ nền, cache, Registry và shortcut của vivo PC Suite (giữ nguyên dữ liệu sao lưu trong Documents\\vivo办公套件).";
+                    color: #cbd5e1;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    ActionBtn {
+                        label: "Hủy";
+                        style_kind: 0;
+                        clicked => { root.confirm-clean-visible = false; }
+                    }
+                    ActionBtn {
+                        label: "Gỡ sạch ngay";
+                        style_kind: 2;
+                        clicked => {
+                            root.confirm-clean-visible = false;
+                            root.confirm-clean-all();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-app prompt to launch downloaded official vivo installer
+    if installer-ready-path != "" : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 460px;
+            height: 185px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #1c1f26;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #2563eb88;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: "Đã sẵn sàng bộ cài vivo PC Suite mới nhất";
+                    color: #60a5fa;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: installer-ready-path;
+                    color: #cbd5e1;
+                    font-size: 11.5px;
+                    font-family: "Consolas";
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Bộ cài đã được xác minh SHA-512 & chữ ký số. Bạn có muốn mở cài đặt ngay không?";
+                    color: #9ca3af;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    ActionBtn {
+                        label: "Để sau";
+                        style_kind: 0;
+                        clicked => { root.installer-ready-path = ""; }
+                    }
+                    ActionBtn {
+                        label: "Mở cài đặt ngay";
+                        style_kind: 1;
+                        clicked => {
+                            root.open-installer(root.installer-ready-path);
+                            root.installer-ready-path = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

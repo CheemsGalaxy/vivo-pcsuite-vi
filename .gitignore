@@ -4,3 +4,4 @@
 *.log
 *.downloading
 missing_new.json
+gui/target/

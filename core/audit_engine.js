@@ -1,12 +1,19 @@
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const arg = process.argv[2] || 'C:\\Program Files (x86)\\pcsuite';
-const asarPath = arg.endsWith('.asar') || arg.endsWith('.tmp') ? arg : path.join(arg, 'resources', 'app.asar');
-const outReport = path.join(__dirname, '..', 'missing_new.json');
+const outDir = process.argv[3] || process.cwd();
+const installDir = arg.endsWith('.asar') || arg.endsWith('.tmp')
+  ? path.resolve(path.dirname(arg), '..')
+  : arg;
+const asarPath = arg.endsWith('.asar') || arg.endsWith('.tmp')
+  ? arg
+  : path.join(arg, 'resources', 'app.asar');
+const outReport = path.join(outDir, 'missing_new.json');
 
 if (!fs.existsSync(asarPath)) {
-  console.error('[ERROR] Khong tim thay:', asarPath);
+  console.error('[ERROR] Khong tim thay file:', asarPath);
   process.exit(1);
 }
 
@@ -19,12 +26,49 @@ const hb = Buffer.alloc(slen);
 fs.readSync(fd, hb, 0, slen, 16);
 const hdr = JSON.parse(hb.toString('utf8'));
 
-const hasRuntime = Boolean(hdr.files && hdr.files.dist && hdr.files.dist.files.electron.files['vi_runtime_l10n.js']);
-console.log('Trang thai Runtime Hook (vi_runtime_l10n.js):', hasRuntime ? 'DA CAI DAT' : 'CHUA CAI DAT');
+function getNode(relPath) {
+  let n = hdr;
+  for (const part of relPath.split('/')) {
+    if (!n.files || !n.files[part]) return null;
+    n = n.files[part];
+  }
+  return n;
+}
+
+function readAsarFile(relPath) {
+  const n = getNode(relPath);
+  if (!n || n.unpacked) return null;
+  const b = Buffer.alloc(Number(n.size));
+  fs.readSync(fd, b, 0, b.length, base + Number(n.offset));
+  return b.toString('utf8');
+}
+
+// 1. Check version & hooks
+const pkgStr = readAsarFile('package.json');
+const appVer = pkgStr ? (JSON.parse(pkgStr).version || 'unknown') : 'unknown';
+const runtimeSrc = readAsarFile('dist/electron/vi_runtime_l10n.js');
+const mainSrc = readAsarFile('dist/electron/main.js') || '';
+const hasRuntime = Boolean(runtimeSrc);
+const hasMainHook = mainSrc.includes('__VIVO_VI_WEBCONTENTS_HOOK__');
+
+console.log(`[INFO] Phien ban app: v${appVer}`);
+console.log(hasRuntime ? '[OK] Runtime Hook (vi_runtime_l10n.js): DA CAI DAT' : '[WARN] Runtime Hook (vi_runtime_l10n.js): CHUA CAI DAT');
+console.log(hasMainHook ? '[OK] Cloud Webview Hook (main.js): DA CAI DAT' : '[WARN] Cloud Webview Hook (main.js): CHUA CAI DAT');
+
+// parse runtime dictionary so we can separate truly uncovered strings from runtime-covered ones
+const runtimeCovered = new Set();
+if (runtimeSrc) {
+  const m = runtimeSrc.match(/var DICT\s*=\s*(\{[\s\S]*?\});/);
+  if (m) {
+    try {
+      const obj = JSON.parse(m[1]);
+      for (const k of Object.keys(obj)) runtimeCovered.add(k.trim());
+    } catch {}
+  }
+}
 
 const cjk = /[\u4e00-\u9fa5]/;
 const uEsc = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/;
-const uniq = new Map();
 
 function decode(raw) {
   try {
@@ -34,35 +78,157 @@ function decode(raw) {
   }
 }
 
+// filter out internal debug logs, SQL queries, file paths, and CJK lookup tables
+function isNoise(str) {
+  const s = str.trim();
+  if (!cjk.test(s) || s.length < 2 || s.length > 160) return true;
+  if (/Documents[\\/]vivo办公套件/.test(s)) return true;
+  if (/^\[[^\]]{1,60}\]/.test(s)) return true;
+  if (/(?:guid|usn|localId|sessionId|webContents|isResetSort|todoList|completeList|requestId|hashId|errno|errCode|JSON\.stringify|setContent|getContent|onSubmit|handle[A-Z]|slot[A-Z]|update[A-Z]|query[A-Z]|callback|params|length|isPc|isMac|isWin|dataIndex|colStart|oldIndex)/i.test(s)) return true;
+  if (/\b(?:success|failed|error|warn|debug|timeout|null|undefined|true|false)\b/i.test(s)) return true;
+  if (/(?:===|-->|->|--|::|\bconsole\.|\bwindow\._log|\bglobal\.__log|SELECT\s+|UPDATE\s+|INSERT\s+|DELETE\s+FROM)/i.test(s)) return true;
+  // skip dense CJK character tables without punctuation/spaces
+  if (s.length > 50 && !/[，。！？：；、,.!?:;\s]/.test(s)) return true;
+  return false;
+}
+
+const missingLocale = new Map();
+const missingUi = new Map();
+const missingTpl = new Map();
+let runtimeCoveredCount = 0;
+
+// 2. Audit official locales-zh_CN.js & locales/zh_CN/framework.json
+const zhLocSrc = readAsarFile('dist/electron/locales-zh_CN.js');
+if (zhLocSrc) {
+  try {
+    const sandbox = { webpackJsonp: [] };
+    sandbox.this = sandbox;
+    vm.runInNewContext(zhLocSrc, sandbox);
+    const [[, rawModules]] = sandbox.webpackJsonp;
+    for (const [id, fn] of Object.entries(rawModules)) {
+      if (fn.length <= 1 && fn.toString().includes('JSON.parse(')) {
+        const mod = { exports: {} };
+        fn(mod, mod.exports);
+        for (const [k, v] of Object.entries(mod.exports || {})) {
+          if (typeof v === 'string' && cjk.test(v) && !isNoise(v)) {
+            const tr = v.trim();
+            if (runtimeCovered.has(tr)) runtimeCoveredCount++;
+            else if (!missingLocale.has(tr)) missingLocale.set(tr, `locales-zh_CN.js:${id}.${k}`);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.log('[WARN] Khong the doc locales-zh_CN.js:', e.message);
+  }
+}
+
+const fwSrc = readAsarFile('dist/electron/locales/zh_CN/framework.json');
+if (fwSrc) {
+  try {
+    const fw = JSON.parse(fwSrc);
+    for (const [k, v] of Object.entries(fw)) {
+      if (typeof v === 'string' && cjk.test(v) && !isNoise(v)) {
+        const tr = v.trim();
+        if (runtimeCovered.has(tr)) runtimeCoveredCount++;
+        else if (!missingLocale.has(tr)) missingLocale.set(tr, `framework.json:${k}`);
+      }
+    }
+  } catch {}
+}
+
+// 3. Audit renderer JS bundles & HTML files
+const uiPropRe = /(?:_v\(|title:|label:|placeholder:|defaultHeader:|defaultDesc:|desc:|description:|explain:|linkTitle:|subTitle:|tips?:|content:|message:|msg:|text:|header:|btnText:|confirmButtonText:|cancelButtonText:|okText:|cancelText:|emptyText:|tooltip:)(['"])((?:\\.|(?!\1).)*?)\1/g;
+const tplRe = /`([^`\\]*(?:\\.[^`\\]*)*)`/g;
+const logBeforeRe = /(?:_log|console|Error|warn|info|debug|error)\s*\(\s*$/;
+
 function walk(n, p = '') {
   if (n.files) {
     for (const [k, v] of Object.entries(n.files)) walk(v, p ? `${p}/${k}` : k);
     return;
   }
-  if (n.unpacked || p.startsWith('node_modules/') || /dist\/electron\/locales-(?!zh_CN\.js)/.test(p) || /dist\/electron\/locales\/(?!zh_CN\/)/.test(p) || /tinymce\/[^/]+\/langs\/(?!zh_CN)/.test(p) || p.includes('formatjs') || p.endsWith('verdor3.js') || p.endsWith('vi_runtime_l10n.js') || !p.endsWith('.js')) return;
+  if (n.unpacked || p.startsWith('node_modules/')) return;
+  if (p === 'dist/electron/main.js' || p.endsWith('verdor3.js') || p.endsWith('vi_runtime_l10n.js')) return;
+  if (/dist\/electron\/locales-/.test(p) || /dist\/electron\/locales\//.test(p) || /tinymce\/[^/]+\/langs\//.test(p) || p.includes('formatjs')) return;
 
-  const b = Buffer.alloc(Number(n.size));
-  fs.readSync(fd, b, 0, b.length, base + Number(n.offset));
-  const t = b.toString('utf8');
-  for (const m of t.matchAll(/(?:_v\(|title:|label:|placeholder:|defaultHeader:|defaultDesc:|desc:|description:|explain:|linkTitle:|subTitle:|confirmButtonText:|cancelButtonText:|okText:|cancelText:|emptyText:|tooltip:)(['"])((?:\\.|(?!\1).)*?)\1/g)) {
-    if (cjk.test(m[2]) || uEsc.test(m[2])) {
-      const s = decode(m[2]);
-      if (cjk.test(s) && !uniq.has(s)) uniq.set(s, p);
+  if (p.endsWith('.html')) {
+    const html = readAsarFile(p);
+    if (!html || !cjk.test(html)) return;
+    for (const m of html.matchAll(/>([^<>]{2,120})</g)) {
+      const s = m[1].trim();
+      if (cjk.test(s) && !isNoise(s) && !runtimeCovered.has(s) && !missingUi.has(s)) {
+        missingUi.set(s, p);
+      }
     }
+    return;
+  }
+
+  if (!p.endsWith('.js')) return;
+  const t = readAsarFile(p);
+  if (!t || (!cjk.test(t) && !uEsc.test(t))) return;
+
+  for (const m of t.matchAll(uiPropRe)) {
+    if (!cjk.test(m[2]) && !uEsc.test(m[2])) continue;
+    const s = decode(m[2]).trim();
+    if (isNoise(s) || missingLocale.has(s)) continue;
+    if (runtimeCovered.has(s)) { runtimeCoveredCount++; continue; }
+    if (!missingUi.has(s)) missingUi.set(s, p);
+  }
+
+  // also detect untranslated template literals containing ${...} outside log calls
+  for (const m of t.matchAll(tplRe)) {
+    const raw = m[1];
+    if (!raw.includes('${') || !cjk.test(raw)) continue;
+    const before = t.slice(Math.max(0, m.index - 40), m.index);
+    if (logBeforeRe.test(before)) continue;
+    const s = raw.trim();
+    if (isNoise(s) || missingTpl.has(s)) continue;
+    missingTpl.set(s, p);
   }
 }
 
 walk(hdr);
 fs.closeSync(fd);
 
-console.log(`So chuoi UI tieng Trung truc tiep con sot: ${uniq.size}`);
-if (uniq.size > 0) {
+// 4. Check Qt mirror binaries status
+for (const rel of ['vivoScreen\\vivoScreen.exe', 'vivoScreen\\PCMode.exe', 'vivoCamera\\vCamera_core.dll']) {
+  const full = path.join(installDir, rel);
+  const bak = path.join(installDir, '_backup_mirror', path.basename(rel));
+  if (!fs.existsSync(full)) continue;
+  const hasBak = fs.existsSync(bak);
+  let patched = false;
+  if (hasBak) {
+    try {
+      const b1 = fs.readFileSync(full);
+      const b2 = fs.readFileSync(bak);
+      patched = !b1.equals(b2);
+    } catch {}
+  }
+  console.log(patched
+    ? `[OK] Qt module ${rel}: DA VIET HOA`
+    : `[WARN] Qt module ${rel}: CHUA VIET HOA (hoac chua co _backup_mirror)`);
+}
+
+// 5. Summary & JSON export
+const totalMissing = missingLocale.size + missingUi.size + missingTpl.size;
+console.log(`[INFO] Chuoi duoc phu boi Runtime Hook: ${runtimeCoveredCount}`);
+console.log(`[INFO] Ket qua quet chuoi sot: ${totalMissing} muc (Locale: ${missingLocale.size} | UI tinh: ${missingUi.size} | Template: ${missingTpl.size})`);
+
+if (totalMissing > 0) {
   const out = {};
-  for (const [s] of uniq.entries()) out[s] = '';
+  for (const [s] of missingLocale) out[s] = '';
+  for (const [s] of missingUi) if (!(s in out)) out[s] = '';
+  for (const [s] of missingTpl) if (!(s in out)) out[s] = '';
   fs.writeFileSync(outReport, JSON.stringify(out, null, 2), 'utf8');
-  console.log('Da xuat danh sach chuoi sot ra:', outReport);
-  console.log('Ban co the dien ban dich vao file nay hoac copy sang core\\custom_vi.json roi chay lai 1_VietHoa_PCSuite.bat.');
+  console.log(`[OK] Da xuat ${Object.keys(out).length} chuoi sot ra: ${outReport}`);
+
+  const preview = Object.keys(out).slice(0, 12);
+  console.log('[INFO] Mau chuoi sot dau tien:');
+  for (const s of preview) console.log(`  - ${s}`);
+  if (Object.keys(out).length > preview.length) {
+    console.log(`  ... va con ${Object.keys(out).length - preview.length} chuoi khac trong missing_new.json`);
+  }
 } else {
   if (fs.existsSync(outReport)) fs.unlinkSync(outReport);
-  console.log('TUYET VOI! Khong con chuoi UI tieng Trung truc tiep nao bi sot.');
+  console.log('[OK] Khong phat hien chuoi UI tieng Trung nao bi sot!');
 }
