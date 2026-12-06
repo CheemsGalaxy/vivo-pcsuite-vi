@@ -1244,6 +1244,31 @@ fn serialize_flat_json_map(map: &BTreeMap<String, String>) -> String {
     out
 }
 
+fn has_cjk(s: &str) -> bool {
+    s.chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c))
+}
+
+fn clean_display_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 struct DictManager {
     base_entries: Vec<(String, String)>,
     base_map: HashMap<String, String>,
@@ -1262,6 +1287,10 @@ impl DictManager {
             if let Some((_, bytes)) = EMBED_CORE_FILES.iter().find(|(n, _)| *n == name) {
                 let text = String::from_utf8_lossy(bytes);
                 for (k, v) in parse_flat_json_pairs(&text) {
+                    // keep only Chinese source keys in the Personal Dictionary tab
+                    if !has_cjk(&k) {
+                        continue;
+                    }
                     if !base_map.contains_key(&k) {
                         order.push(k.clone());
                     }
@@ -1309,18 +1338,22 @@ impl DictManager {
     }
 
     fn upsert_override(&mut self, zh: String, vi: String, work_dir: &Path) -> Result<(), String> {
-        let zh = zh.trim().to_string();
-        if zh.is_empty() {
+        let key = if self.base_map.contains_key(&zh) {
+            zh
+        } else {
+            zh.trim().to_string()
+        };
+        if key.trim().is_empty() {
             return Err("Chuỗi gốc tiếng Trung không được để trống.".into());
         }
-        if let Some(def) = self.base_map.get(&zh) {
+        if let Some(def) = self.base_map.get(&key) {
             if def == &vi {
-                self.user_overrides.remove(&zh);
+                self.user_overrides.remove(&key);
             } else {
-                self.user_overrides.insert(zh, vi);
+                self.user_overrides.insert(key, vi);
             }
         } else {
-            self.user_overrides.insert(zh, vi);
+            self.user_overrides.insert(key, vi);
         }
         self.save_user_overrides(work_dir)
     }
@@ -1344,7 +1377,9 @@ impl DictManager {
             }
             matched.push(DictRow {
                 zh: zh.clone().into(),
+                zh_display: clean_display_text(zh).into(),
                 vi: vi.clone().into(),
+                vi_display: clean_display_text(vi).into(),
                 default_vi: "(Tự thêm mới)".into(),
                 is_custom: true,
             });
@@ -1366,8 +1401,10 @@ impl DictManager {
             }
             matched.push(DictRow {
                 zh: zh.clone().into(),
+                zh_display: clean_display_text(zh).into(),
                 vi: cur_vi.clone().into(),
-                default_vi: def_vi.clone().into(),
+                vi_display: clean_display_text(cur_vi).into(),
+                default_vi: clean_display_text(def_vi).into(),
                 is_custom,
             });
         }

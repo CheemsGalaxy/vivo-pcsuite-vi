@@ -18,7 +18,9 @@ export struct LogEntry {
 
 export struct DictRow {
     zh: string,
+    zh_display: string,
     vi: string,
+    vi_display: string,
     default_vi: string,
     is_custom: bool,
 }
@@ -134,7 +136,7 @@ component ActionBtn inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.0";
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.1";
     icon: @image-url("icons/app.png");
     preferred-width: 980px;
     preferred-height: 620px;
@@ -163,7 +165,7 @@ export component AppWindow inherits Window {
     in property <string> backup-status-text: "Đang kiểm tra...";
     in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
     in property <string> toolkit-dir: "";
-    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.0";
+    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.1";
     in-out property <int> download-progress: -1;
     in-out property <bool> is-busy: false;
     in-out property <bool> confirm-clean-visible: false;
@@ -299,7 +301,7 @@ export component AppWindow inherits Window {
                     padding-top: 8px;
 
                     Text {
-                        text: "Toolkit v1.1.0 • Rust/Slint";
+                        text: "Toolkit v1.1.1 • Rust/Slint";
                         color: #9ca3af;
                         font-size: 12px;
                     }
@@ -707,8 +709,9 @@ export component AppWindow inherits Window {
                                     spacing: 10px;
 
                                     Text {
-                                        text: row.zh;
+                                        text: row.zh_display;
                                         color: #e5e7eb;
+                                        font-family: "Microsoft YaHei UI";
                                         font-size: 12.5px;
                                         width: 250px;
                                         vertical-alignment: center;
@@ -719,7 +722,7 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         spacing: 6px;
                                         Text {
-                                            text: row.vi;
+                                            text: row.vi_display;
                                             color: row.is_custom ? #38bdf8 : #cbd5e1;
                                             font-size: 12.5px;
                                             font-weight: row.is_custom ? 600 : 400;
@@ -950,7 +953,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
 
-                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.0"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.1"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
                         Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
                         Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
 
