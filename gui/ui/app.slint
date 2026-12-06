@@ -16,6 +16,13 @@ export struct LogEntry {
     level: int, // 0 = info, 1 = ok, 2 = warn, 3 = error, 4 = run
 }
 
+export struct DictRow {
+    zh: string,
+    vi: string,
+    default_vi: string,
+    is_custom: bool,
+}
+
 component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -127,7 +134,7 @@ component ActionBtn inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Vivo PCSuite - Việt Hóa Toolkit v1.0.0";
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.0";
     icon: @image-url("icons/app.png");
     preferred-width: 980px;
     preferred-height: 620px;
@@ -145,13 +152,39 @@ export component AppWindow inherits Window {
     in-out property <string> install-dir: "C:\\Program Files (x86)\\pcsuite";
     in property <string> device-status: "Đang kiểm tra...";
     in property <bool> device-connected: false;
+    in property <string> pcsuite-version-text: "—";
+    in property <string> patch-status-text: "Đang kiểm tra...";
+    in property <bool> is-patched: false;
+    in property <string> autoupdate-status-text: "Đang kiểm tra...";
+    in property <bool> autoupdate-blocked: false;
+    in property <string> task-status-text: "Đang kiểm tra...";
+    in property <bool> task-enabled: false;
     in property <string> app-installed-text: "Đang kiểm tra...";
     in property <string> backup-status-text: "Đang kiểm tra...";
     in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
     in property <string> toolkit-dir: "";
+    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.0";
+    in-out property <int> download-progress: -1;
     in-out property <bool> is-busy: false;
     in-out property <bool> confirm-clean-visible: false;
     in-out property <string> installer-ready-path: "";
+
+    // Dictionary editor state
+    in property <[DictRow]> dict-rows: [];
+    in-out property <string> dict-query: "";
+    in-out property <bool> dict-only-custom: false;
+    in property <int> dict-total-count: 0;
+    in property <int> dict-custom-count: 0;
+    in property <int> dict-filtered-count: 0;
+    in property <string> dict-page-text: "Trang 1 / 1";
+    in property <bool> dict-can-prev: false;
+    in property <bool> dict-can-next: false;
+    in-out property <bool> dict-modal-visible: false;
+    in-out property <bool> dict-modal-is-new: false;
+    in-out property <string> dict-edit-zh: "";
+    in-out property <string> dict-edit-vi: "";
+    in-out property <string> dict-edit-default: "";
+    in-out property <bool> dict-edit-is-custom: false;
 
     callback run-script(string);
     callback run-quick-all();
@@ -163,6 +196,12 @@ export component AppWindow inherits Window {
     callback refresh-status();
     callback open-folder(string);
     callback open-url(string);
+    callback dict-search-changed(string);
+    callback dict-toggle-filter(bool);
+    callback dict-prev-page();
+    callback dict-next-page();
+    callback dict-save-entry(string, string);
+    callback dict-reset-entry(string);
 
     public function scroll-log-to-bottom() {
         if (log-scroll.content-height > log-scroll.visible-height) {
@@ -215,6 +254,12 @@ export component AppWindow inherits Window {
                     active: active-tab == 2;
                     clicked => { active-tab = 2; }
                 }
+                NavItem {
+                    icon: @image-url("icons/book.svg");
+                    label: "Từ điển cá nhân";
+                    active: active-tab == 6;
+                    clicked => { active-tab = 6; }
+                }
 
                 Rectangle { height: 12px; }
 
@@ -254,22 +299,38 @@ export component AppWindow inherits Window {
                     padding-top: 8px;
 
                     Text {
-                        text: "v1.0.0 - Rust/Slint";
+                        text: "Toolkit v1.1.0 • Rust/Slint";
                         color: #9ca3af;
                         font-size: 12px;
                     }
                     HorizontalLayout {
                         spacing: 4px;
                         Text {
-                            text: "Trạng thái:";
+                            text: "PC Suite:";
                             color: #9ca3af;
                             font-size: 12px;
                         }
                         Text {
-                            text: device-status;
+                            text: pcsuite-version-text != "—" ? (pcsuite-version-text + " • " + device-status) : device-status;
                             color: device-connected ? #4ade80 : #fbbf24;
                             font-size: 12px;
                             font-weight: 600;
+                            overflow: elide;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Gói ngôn ngữ:";
+                            color: #9ca3af;
+                            font-size: 12px;
+                        }
+                        Text {
+                            text: patch-status-text;
+                            color: is-patched ? #38bdf8 : #fbbf24;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
                         }
                     }
                 }
@@ -293,6 +354,7 @@ export component AppWindow inherits Window {
                         text: active-tab == 0 ? "Tổng quan & Trạng thái" :
                               active-tab == 1 ? "Danh sách Tiện ích" :
                               active-tab == 2 ? "Trình quản lý tệp" :
+                              active-tab == 6 ? "Từ điển cá nhân" :
                               active-tab == 3 ? "Dọn dẹp Cache" :
                               active-tab == 4 ? "Cài đặt & Cập nhật" : "Hướng dẫn & Thông tin";
                         color: #9ca3af;
@@ -309,6 +371,7 @@ export component AppWindow inherits Window {
                         text: active-tab == 0 ? "Kiểm tra hệ thống" :
                               active-tab == 1 ? "Việt Hóa & Tối ưu" :
                               active-tab == 2 ? "Thư mục & Cấu hình" :
+                              active-tab == 6 ? "Toàn bộ chuỗi tiếng Trung (" + dict-total-count + ")" :
                               active-tab == 3 ? "Bộ nhớ đệm" :
                               active-tab == 4 ? "Tự động hóa" : "Giới thiệu";
                         color: #f3f4f6;
@@ -434,25 +497,59 @@ export component AppWindow inherits Window {
                     Text { text: "Tình trạng môi trường vivo PC Suite"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
 
                     Rectangle {
-                        height: 140px;
+                        height: 204px;
                         background: #14161a;
                         border-radius: 6px;
                         border-width: 1px;
                         border-color: #272b33;
                         VerticalLayout {
                             padding: 14px;
-                            spacing: 10px;
+                            spacing: 9px;
                             HorizontalLayout {
-                                Text { text: "Thư mục làm việc:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
-                                Text { text: toolkit-dir; color: #e5e7eb; font-size: 12.5px; font-family: "Consolas"; overflow: elide; }
+                                Text { text: "Phiên bản PC Suite:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: pcsuite-version-text;
+                                        color: #f3f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: "• " + patch-status-text;
+                                        color: is-patched ? #38bdf8 : #fbbf24;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+                                }
                             }
                             HorizontalLayout {
                                 Text { text: "Ứng dụng PC Suite:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
-                                Text { text: app-installed-text; color: #e5e7eb; font-size: 12.5px; }
+                                Text { text: app-installed-text; color: #e5e7eb; font-size: 12.5px; overflow: elide; }
                             }
                             HorizontalLayout {
                                 Text { text: "Bản sao lưu gốc:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
                                 Text { text: backup-status-text; color: #e5e7eb; font-size: 12.5px; }
+                            }
+                            HorizontalLayout {
+                                Text { text: "Auto-Update / Task:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "Cập nhật ngầm: " + autoupdate-status-text;
+                                        color: autoupdate-blocked ? #4ade80 : #cbd5e1;
+                                        font-size: 12.5px;
+                                    }
+                                    Text {
+                                        text: "• Tự vá: " + task-status-text;
+                                        color: task-enabled ? #38bdf8 : #cbd5e1;
+                                        font-size: 12.5px;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                Text { text: "Thư mục làm việc:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
+                                Text { text: toolkit-dir; color: #cbd5e1; font-size: 12px; font-family: "Consolas"; overflow: elide; }
                             }
                             HorizontalLayout {
                                 Text { text: "Chế độ chạy:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
@@ -498,15 +595,251 @@ export component AppWindow inherits Window {
                     alignment: start;
 
                     Text { text: "Truy cập nhanh thư mục & tệp cấu hình"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
-                    Text { text: "Mở nhanh thư mục cài đặt, sao lưu, nhật ký lỗi hoặc file từ điển cá nhân custom_vi.json."; color: #9ca3af; font-size: 12.5px; }
+                    Text { text: "Mở nhanh thư mục cài đặt, sao lưu, nhật ký lỗi hoặc file từ điển cá nhân user_custom_vi.json (giữ nguyên khi nâng cấp Toolkit)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
 
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
                         ActionBtn { label: "Mở thư mục Toolkit"; clicked => { root.open-folder("toolkit"); } }
-                        ActionBtn { label: "Mở custom_vi.json"; style_kind: 1; clicked => { root.open-folder("custom_vi"); } }
+                        ActionBtn { label: "Từ điển cá nhân"; style_kind: 1; clicked => { root.open-folder("custom_vi"); } }
                         ActionBtn { label: "Mở thư mục Cài đặt"; clicked => { root.open-folder("install"); } }
                         ActionBtn { label: "Mở AppData Log"; clicked => { root.open-folder("applog"); } }
+                    }
+                }
+            }
+
+            // Tab 6: Từ điển cá nhân (full Chinese -> Vietnamese editor)
+            if active-tab == 6 : Rectangle {
+                vertical-stretch: 1;
+                background: #181b20;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #272b33;
+                clip: true;
+
+                VerticalLayout {
+                    // Top toolbar: Search + Filter + Add + Apply
+                    Rectangle {
+                        height: 46px;
+                        background: #1d2026;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            alignment: start;
+
+                            LineEdit {
+                                text <=> root.dict-query;
+                                placeholder-text: "Tìm tiếng Trung hoặc tiếng Việt...";
+                                horizontal-stretch: 1;
+                                font-size: 12.5px;
+                                edited(val) => { root.dict-search-changed(val); }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                ActionBtn {
+                                    label: dict-only-custom ? ("Đã sửa (" + dict-custom-count + ")") : ("Tất cả (" + dict-total-count + ")");
+                                    style_kind: dict-only-custom ? 1 : 0;
+                                    min-width: 108px;
+                                    clicked => {
+                                        root.dict-only-custom = !root.dict-only-custom;
+                                        root.dict-toggle-filter(root.dict-only-custom);
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionBtn {
+                                    label: "+ Thêm mới";
+                                    min-width: 86px;
+                                    clicked => {
+                                        root.dict-modal-is-new = true;
+                                        root.dict-edit-zh = "";
+                                        root.dict-edit-vi = "";
+                                        root.dict-edit-default = "(Tự thêm mới)";
+                                        root.dict-edit-is-custom = false;
+                                        root.dict-modal-visible = true;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionBtn {
+                                    label: "Áp dụng (Việt Hóa)";
+                                    style_kind: 1;
+                                    min-width: 124px;
+                                    enabled: !is-busy;
+                                    clicked => { root.run-script("VIET_HOA"); }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #272b33; }
+                    }
+
+                    // Table header
+                    Rectangle {
+                        height: 28px;
+                        background: #15181d;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 10px;
+                            Text { text: "Tiếng Trung (gốc)"; color: #9ca3af; font-size: 11.5px; font-weight: 600; width: 250px; vertical-alignment: center; }
+                            Text { text: "Bản dịch tiếng Việt"; color: #9ca3af; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                            Rectangle { width: 72px; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #272b33; }
+                    }
+
+                    // Paginated scrollable dictionary entries
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            for row in dict-rows : Rectangle {
+                                height: 36px;
+                                background: row.is_custom ? #0c4a6e22 : transparent;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: row.zh;
+                                        color: #e5e7eb;
+                                        font-size: 12.5px;
+                                        width: 250px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 6px;
+                                        Text {
+                                            text: row.vi;
+                                            color: row.is_custom ? #38bdf8 : #cbd5e1;
+                                            font-size: 12.5px;
+                                            font-weight: row.is_custom ? 600 : 400;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        if row.is_custom : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 48px;
+                                                height: 18px;
+                                                border-radius: 4px;
+                                                background: #0284c733;
+                                                border-width: 1px;
+                                                border-color: #38bdf866;
+                                                Text {
+                                                    text: "Đã sửa";
+                                                    color: #7dd3fc;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        width: 64px;
+                                        alignment: center;
+                                        ActionBtn {
+                                            label: "Sửa";
+                                            height: 24px;
+                                            min-width: 56px;
+                                            clicked => {
+                                                root.dict-modal-is-new = false;
+                                                root.dict-edit-zh = row.zh;
+                                                root.dict-edit-vi = row.vi;
+                                                root.dict-edit-default = row.default_vi;
+                                                root.dict-edit-is-custom = row.is_custom;
+                                                root.dict-modal-visible = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #22262e; }
+                            }
+
+                            if dict-filtered-count == 0 : Rectangle {
+                                height: 80px;
+                                Text {
+                                    text: "Không tìm thấy chuỗi nào khớp. Bạn có thể bấm '+ Thêm mới' để thêm từ dịch riêng.";
+                                    color: #6b7280;
+                                    font-size: 12.5px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Footer pagination bar
+                    Rectangle {
+                        height: 36px;
+                        background: #15181d;
+                        Rectangle { y: 0px; height: 1px; width: 100%; background: #272b33; }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: space-between;
+
+                            Text {
+                                text: "Hiển thị " + dict-filtered-count + " kết quả • " + dict-custom-count + " mục đã tùy chỉnh";
+                                color: #9ca3af;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Mở JSON";
+                                        height: 24px;
+                                        min-width: 68px;
+                                        clicked => { root.open-folder("custom_vi"); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Trước";
+                                        height: 24px;
+                                        min-width: 58px;
+                                        enabled: dict-can-prev;
+                                        clicked => { root.dict-prev-page(); }
+                                    }
+                                }
+                                Text {
+                                    text: dict-page-text;
+                                    color: #e5e7eb;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionBtn {
+                                        label: "Sau";
+                                        height: 24px;
+                                        min-width: 52px;
+                                        enabled: dict-can-next;
+                                        clicked => { root.dict-next-page(); }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -557,13 +890,45 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             font-size: 12.5px;
                         }
+                        ActionBtn { label: "Lưu & Kiểm tra"; enabled: !is-busy; clicked => { root.refresh-status(); } }
                     }
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
-                        ActionBtn { label: "Bật/Tắt Auto-Update"; enabled: !is-busy; clicked => { root.run-script("AUTO_UPDATE"); } }
-                        ActionBtn { label: "Cài Task Scheduler"; enabled: !is-busy; clicked => { root.run-script("TASK_AUTO"); } }
-                        ActionBtn { label: "Tải bản mới nhất"; style_kind: 1; enabled: !is-busy; clicked => { root.run-script("TAI_BAN_MOI"); } }
+                        ActionBtn {
+                            label: autoupdate-blocked ? "Bật lại Auto-Update" : "Tắt Auto-Update";
+                            enabled: !is-busy;
+                            clicked => { root.run-script("AUTO_UPDATE"); }
+                        }
+                        ActionBtn {
+                            label: task-enabled ? "Gỡ Task tự vá" : "Bật Task tự vá";
+                            enabled: !is-busy;
+                            clicked => { root.run-script("TASK_AUTO"); }
+                        }
+                        ActionBtn { label: "Tải PC Suite mới nhất"; style_kind: 1; enabled: !is-busy; clicked => { root.run-script("TAI_BAN_MOI"); } }
+                    }
+                    Rectangle { height: 1px; background: #272b33; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: toolkit-update-text;
+                            color: #cbd5e1;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionBtn {
+                                label: "Kiểm tra bản Toolkit mới";
+                                enabled: !is-busy;
+                                clicked => { root.run-script("CHECK_TOOLKIT_UPDATE"); }
+                            }
+                            ActionBtn {
+                                label: "GitHub Releases";
+                                clicked => { root.open-url("https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases"); }
+                            }
+                        }
                     }
                 }
             }
@@ -576,21 +941,85 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: #272b33;
 
-                VerticalLayout {
+                HorizontalLayout {
                     padding: 18px;
-                    spacing: 10px;
-                    alignment: start;
+                    spacing: 18px;
 
-                    Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.0.0"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
-                    Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
-                    Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
-
-                    HorizontalLayout {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
                         spacing: 10px;
                         alignment: start;
-                        ActionBtn { label: "GitHub Repo"; style_kind: 1; clicked => { root.open-url("https://github.com/CheemsGalaxy/vivo-pcsuite-vi"); } }
-                        ActionBtn { label: "Discord"; clicked => { root.open-url("https://discord.gg/n7JTT7ssNR"); } }
-                        ActionBtn { label: "YouTube"; clicked => { root.open-url("https://www.youtube.com/@cheemsnogy"); } }
+
+                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.0"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                        Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
+                        Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            ActionBtn { label: "GitHub Repo"; style_kind: 1; clicked => { root.open-url("https://github.com/CheemsGalaxy/vivo-pcsuite-vi"); } }
+                            ActionBtn { label: "Discord"; clicked => { root.open-url("https://discord.gg/n7JTT7ssNR"); } }
+                            ActionBtn { label: "YouTube"; clicked => { root.open-url("https://www.youtube.com/@cheemsnogy"); } }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 214px;
+                        background: #14161a;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #272b33;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: "Ủng hộ dự án (MoMo)";
+                                color: #f472b6;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 148px;
+                                    height: 148px;
+                                    border-radius: 8px;
+                                    background: #ffffff;
+
+                                    Image {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: 132px;
+                                        height: 132px;
+                                        source: @image-url("icons/donate_qr.png");
+                                        image-fit: contain;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "Quét QR bằng ứng dụng MoMo";
+                                color: #9ca3af;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                ActionBtn {
+                                    label: "Mở link MoMo";
+                                    height: 26px;
+                                    min-width: 120px;
+                                    clicked => { root.open-url("https://me.momo.vn/chimchimkl28"); }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -640,7 +1069,7 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 if is-busy : Text {
-                                    text: "Đang thực thi...";
+                                    text: download-progress >= 0 ? ("Đang tải: " + download-progress + "%") : "Đang thực thi...";
                                     color: #38bdf8;
                                     font-size: 11px;
                                     font-weight: 600;
@@ -703,6 +1132,18 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: #272b33; }
+                    }
+
+                    if download-progress >= 0 : Rectangle {
+                        height: 4px;
+                        background: #1f242d;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: 4px;
+                            width: parent.width * (download-progress / 100);
+                            background: #0ea5e9;
+                        }
                     }
 
                     log-scroll := ScrollView {
@@ -887,6 +1328,94 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.open-installer(root.installer-ready-path);
                             root.installer-ready-path = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-app modal to edit or add a personal dictionary translation
+    if dict-modal-visible : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 520px;
+            height: 270px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #1c1f26;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #374151;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                Text {
+                    text: dict-modal-is-new ? "Thêm mục từ điển mới" : "Chỉnh sửa bản dịch";
+                    color: #60a5fa;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+
+                Text { text: "Chuỗi gốc (tiếng Trung):"; color: #9ca3af; font-size: 12px; }
+                LineEdit {
+                    text <=> root.dict-edit-zh;
+                    enabled: dict-modal-is-new;
+                    placeholder-text: "Nhập chuỗi tiếng Trung cần dịch...";
+                    font-size: 12.5px;
+                }
+
+                if !dict-modal-is-new : Text {
+                    text: "Bản dịch mặc định: " + dict-edit-default;
+                    color: #94a3b8;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+
+                Text { text: "Bản dịch của bạn (tiếng Việt):"; color: #9ca3af; font-size: 12px; }
+                LineEdit {
+                    text <=> root.dict-edit-vi;
+                    placeholder-text: "Nhập bản dịch tiếng Việt bạn muốn hiển thị...";
+                    font-size: 12.5px;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        if !dict-modal-is-new && dict-edit-is-custom : ActionBtn {
+                            label: "Khôi phục mặc định";
+                            style_kind: 2;
+                            clicked => {
+                                root.dict-reset-entry(root.dict-edit-zh);
+                                root.dict-modal-visible = false;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        ActionBtn {
+                            label: "Hủy";
+                            style_kind: 0;
+                            clicked => { root.dict-modal-visible = false; }
+                        }
+                        ActionBtn {
+                            label: "Lưu thay đổi";
+                            style_kind: 1;
+                            clicked => {
+                                root.dict-save-entry(root.dict-edit-zh, root.dict-edit-vi);
+                                root.dict-modal-visible = false;
+                            }
                         }
                     }
                 }

@@ -4,6 +4,7 @@ const vm = require('vm');
 
 const arg = process.argv[2] || 'C:\\Program Files (x86)\\pcsuite';
 const outDir = process.argv[3] || process.cwd();
+const exeVerHint = process.argv[4] || '';
 const installDir = arg.endsWith('.asar') || arg.endsWith('.tmp')
   ? path.resolve(path.dirname(arg), '..')
   : arg;
@@ -43,15 +44,44 @@ function readAsarFile(relPath) {
   return b.toString('utf8');
 }
 
+function listAllPaths(node, prefix = '', out = []) {
+  if (node.files) {
+    for (const [k, v] of Object.entries(node.files)) {
+      listAllPaths(v, prefix ? `${prefix}/${k}` : k, out);
+    }
+  } else {
+    out.push(prefix);
+  }
+  return out;
+}
+
+const allPaths = listAllPaths(hdr);
+const indexHtmlPath = allPaths.find(p => p === 'dist/electron/index.html')
+  || allPaths.find(p => /(^|\/)index\.html$/.test(p) && !p.includes('node_modules'));
+const rendererDir = indexHtmlPath ? path.posix.dirname(indexHtmlPath) : 'dist/electron';
+const relFromRenderer = (name) => (rendererDir && rendererDir !== '.' ? `${rendererDir}/${name}` : name);
+
 // 1. Check version & hooks
 const pkgStr = readAsarFile('package.json');
-const appVer = pkgStr ? (JSON.parse(pkgStr).version || 'unknown') : 'unknown';
-const runtimeSrc = readAsarFile('dist/electron/vi_runtime_l10n.js');
-const mainSrc = readAsarFile('dist/electron/main.js') || '';
+const bundleVer = pkgStr ? (JSON.parse(pkgStr).version || 'unknown') : 'unknown';
+const pcsuiteVer = (() => {
+  if (exeVerHint && exeVerHint !== 'unknown') return exeVerHint;
+  try {
+    const metaPath = path.join(installDir, '_backup', 'backup_meta.json');
+    if (fs.existsSync(metaPath)) {
+      const mv = JSON.parse(fs.readFileSync(metaPath, 'utf8')).appVersion;
+      if (mv && mv !== 'unknown') return mv;
+    }
+  } catch {}
+  return bundleVer;
+})();
+
+const runtimeSrc = readAsarFile(relFromRenderer('vi_runtime_l10n.js'));
+const mainSrc = readAsarFile(relFromRenderer('main.js')) || '';
 const hasRuntime = Boolean(runtimeSrc);
 const hasMainHook = mainSrc.includes('__VIVO_VI_WEBCONTENTS_HOOK__');
 
-console.log(`[INFO] Phien ban app: v${appVer}`);
+console.log(`[INFO] Phien ban vivo PC Suite: v${pcsuiteVer}`);
 console.log(hasRuntime ? '[OK] Runtime Hook (vi_runtime_l10n.js): DA CAI DAT' : '[WARN] Runtime Hook (vi_runtime_l10n.js): CHUA CAI DAT');
 console.log(hasMainHook ? '[OK] Cloud Webview Hook (main.js): DA CAI DAT' : '[WARN] Cloud Webview Hook (main.js): CHUA CAI DAT');
 
@@ -84,6 +114,7 @@ function isNoise(str) {
   if (!cjk.test(s) || s.length < 2 || s.length > 160) return true;
   if (/Documents[\\/]vivo办公套件/.test(s)) return true;
   if (/^\[[^\]]{1,60}\]/.test(s)) return true;
+  if (/^(?:init:|>>>|APPChannel\b|文件恢复-\$\{)/.test(s)) return true;
   if (/(?:guid|usn|localId|sessionId|webContents|isResetSort|todoList|completeList|requestId|hashId|errno|errCode|JSON\.stringify|setContent|getContent|onSubmit|handle[A-Z]|slot[A-Z]|update[A-Z]|query[A-Z]|callback|params|length|isPc|isMac|isWin|dataIndex|colStart|oldIndex)/i.test(s)) return true;
   if (/\b(?:success|failed|error|warn|debug|timeout|null|undefined|true|false)\b/i.test(s)) return true;
   if (/(?:===|-->|->|--|::|\bconsole\.|\bwindow\._log|\bglobal\.__log|SELECT\s+|UPDATE\s+|INSERT\s+|DELETE\s+FROM)/i.test(s)) return true;
@@ -97,15 +128,19 @@ const missingUi = new Map();
 const missingTpl = new Map();
 let runtimeCoveredCount = 0;
 
-// 2. Audit official locales-zh_CN.js & locales/zh_CN/framework.json
-const zhLocSrc = readAsarFile('dist/electron/locales-zh_CN.js');
+// 2. Audit official locales-zh_CN.js & locales/zh_CN/framework.json (Webpack 4 & 5)
+const zhLocSrc = readAsarFile(relFromRenderer('locales-zh_CN.js'));
 if (zhLocSrc) {
   try {
-    const sandbox = { webpackJsonp: [] };
+    const chunkMatch = zhLocSrc.match(/\b(?:self|window|this)\.(webpackChunk[\w$]*)\s*=/);
+    const chunkVar = chunkMatch ? chunkMatch[1] : 'webpackJsonp';
+    const sandbox = { [chunkVar]: [] };
     sandbox.this = sandbox;
+    sandbox.self = sandbox;
+    sandbox.window = sandbox;
     vm.runInNewContext(zhLocSrc, sandbox);
-    const [[, rawModules]] = sandbox.webpackJsonp;
-    for (const [id, fn] of Object.entries(rawModules)) {
+    const [[, rawModules]] = sandbox[chunkVar];
+    for (const [id, fn] of Object.entries(rawModules || {})) {
       if (fn.length <= 1 && fn.toString().includes('JSON.parse(')) {
         const mod = { exports: {} };
         fn(mod, mod.exports);
@@ -123,7 +158,7 @@ if (zhLocSrc) {
   }
 }
 
-const fwSrc = readAsarFile('dist/electron/locales/zh_CN/framework.json');
+const fwSrc = readAsarFile(relFromRenderer('locales/zh_CN/framework.json'));
 if (fwSrc) {
   try {
     const fw = JSON.parse(fwSrc);
@@ -148,8 +183,8 @@ function walk(n, p = '') {
     return;
   }
   if (n.unpacked || p.startsWith('node_modules/')) return;
-  if (p === 'dist/electron/main.js' || p.endsWith('verdor3.js') || p.endsWith('vi_runtime_l10n.js')) return;
-  if (/dist\/electron\/locales-/.test(p) || /dist\/electron\/locales\//.test(p) || /tinymce\/[^/]+\/langs\//.test(p) || p.includes('formatjs')) return;
+  if (p === relFromRenderer('main.js') || p.endsWith('verdor3.js') || p.endsWith('vi_runtime_l10n.js')) return;
+  if (/\/locales-[^/]+\.js$/.test(p) || /\/locales\/[^/]+\//.test(p) || /tinymce\/[^/]+\/langs\//.test(p) || p.includes('formatjs')) return;
 
   if (p.endsWith('.html')) {
     const html = readAsarFile(p);
@@ -176,6 +211,7 @@ function walk(n, p = '') {
   }
 
   // also detect untranslated template literals containing ${...} outside log calls
+  const runtimeTplCoveredRe = /来自录音机|正在转文本|正在文本整理|以下内容为.*发言的总结|通过链接进行分享，需要开启.*同步开关|此.*已被加密|已成功保存到原子笔记|含有的?.*的笔记|确定永久删除|确定从所有设备及云端删除|删除.*个项目|从(?:电脑|套件)、云端及其他同步设备中|正在下载.*个项目|正在上传.*个项目|正在备份|正在恢复|已优化.*空间|备份至电脑|备份与恢复|成功备份|已恢复完成|成功恢复|存储空间不足|图片视频备份已暂停|当前处于云连接状态|设备占线|蓝牙和WLAN开关|接入同一网络|暂时无法连接|仅支持连接一部|是否连接|安全策略限制|接入.*并保持解锁|WLAN 网络后重试|信息获取失败|同意隐私政策|关闭.*同步开关|\}\s*(?:小时|分钟|秒)|每\$\{.*?\}[天周月年]|日程将.*重复|钉钉日程|飞书（|CalDAV账号|已于.*过期|将于.*(?:到期|生效)|权限：|同步$|一次最多只可同时上传|若您使用的是vivo手机|若您使用的是非vivo手机|format\("MM月DD日"\)|monthFormat\}月|getFullYear\(\)\}年|getMonth\(\)\+1\}月|getIsLamicDay|伊斯兰历|开始:| - 开始|结束:|结束 -|非标准值|传输异常|加锁笔记|标准\(\$\{|意见反馈|文件：|calculate_dev|该模块最近2天的日志大小|\$\{a\}月\$\{u\}日|\$\{A\}月\$\{r\}日|BYMONTHDAY|calendar\.nStr1|yearCn\}年|\$\{[te]\}年\$\{[ia]\}|^\(周\$\{|^\(\$\{e\.date\(\)\}日\)|^至\$\{|\.year\}年\$\{a\.month\}|Math\.floor\(o%1e4|deleteNum\}个|"无"==u\.label/;
   for (const m of t.matchAll(tplRe)) {
     const raw = m[1];
     if (!raw.includes('${') || !cjk.test(raw)) continue;
@@ -183,6 +219,7 @@ function walk(n, p = '') {
     if (logBeforeRe.test(before)) continue;
     const s = raw.trim();
     if (isNoise(s) || missingTpl.has(s)) continue;
+    if (runtimeTplCoveredRe.test(s)) { runtimeCoveredCount++; continue; }
     missingTpl.set(s, p);
   }
 }

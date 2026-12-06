@@ -299,9 +299,9 @@ Write-Host "        duoc GIU NGUYEN de tranh mat anh/ghi chu da sao luu."
 if ($lockedItems.Count -gt 0) {
     Write-Host ""
     Write-Host "[!] Mot so file dang bi Windows Explorer giu khoa (thuong la menu chuot phai)."
-    Write-Host "    Hay KHOI DONG LAI MAY (Restart) roi chay lai file nay 1 lan nua, sau do moi cai ban moi."
+    Write-Host "    Hay KHOI DONG LAI MAY (Restart) roi chay lai tac vu Go bo 1 lan nua, sau do moi cai ban moi."
 } else {
     Write-Host ""
-    Write-Host "Ban co the chay 7_Tai_Ban_Moi_Nhat_Vivo.bat de tai ban moi nhat,"
-    Write-Host "cai dat sach se, roi chay 1_VietHoa_PCSuite.bat."
+    Write-Host "Ban co the bam 'Tai ve' trong VivoPCSuiteToolkit de tai ban moi nhat,"
+    Write-Host "cai dat sach se, roi bam 'Chay ngay' (Viet hoa)."
 }

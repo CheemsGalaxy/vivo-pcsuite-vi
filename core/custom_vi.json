@@ -9,5 +9,16 @@
   "Phản chiếu điện thoại": "Chiếu màn hình",
   "Đã xóa gần đây": "Thùng rác",
   "Đã xoá gần đây": "Thùng rác",
-  "Chặn làm phiền": "Chặn spam"
+  "Chặn làm phiền": "Chặn spam",
+  "最多支持30条笔记的批量操作": "Hỗ trợ thao tác hàng loạt tối đa 30 ghi chú",
+  "创建日程失败": "Không thể tạo lịch biểu",
+  "新增日程成功": "Đã thêm lịch biểu",
+  "删除日程成功": "Đã xóa lịch biểu",
+  "删除日程失败": "Không thể xóa lịch biểu",
+  "编辑日程成功": "Đã chỉnh sửa lịch biểu",
+  "编辑日程失败": "Không thể chỉnh sửa lịch biểu",
+  "查询日程成功": "Đã tải lịch biểu",
+  "查询日程失败": "Không thể tải lịch biểu",
+  "来自录音机": "Từ Ghi âm",
+  "正在转文本": "Đang chuyển thành văn bản"
 }

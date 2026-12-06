@@ -6,44 +6,51 @@
 
 Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
 
-[Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases) | [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
+[Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases) | [Tải trực tiếp bản mới nhất](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe) | [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
 Đã thử nghiệm trên **vivo PC Suite v7.0.6.0** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** (dùng nút **Tải về** ngay trong app) trước khi vá để tránh lỗi tương thích.
 
 <a name="tai-xuong"></a>
 ## Tải xuống
 
-Tải file chạy độc lập duy nhất **`VivoPCSuiteToolkit.exe`** tại mục [GitHub Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases). Không cần giải nén, không cần cài Node.js hay file `.bat` đi kèm.
+[![Tải VivoPCSuiteToolkit.exe](https://img.shields.io/badge/T%E1%BA%A3i%20ngay-VivoPCSuiteToolkit.exe%20(M%E1%BB%9Bi%20nh%E1%BA%A5t)-0284c7?style=for-the-badge&logo=windows)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)
+
+- Tải trực tiếp 1 file duy nhất: **[VivoPCSuiteToolkit.exe (Bản mới nhất)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)** (hoặc xem tất cả phiên bản tại [GitHub Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases)).
+- Không cần giải nén, không cần cài Node.js hay file `.bat` đi kèm.
 
 Yêu cầu:
 
-- Windows 10 hoặc Windows 11, đã cài vivo PC Suite tại `C:\Program Files (x86)\pcsuite` (có thể bấm **Tải về** ngay trong app để tải bộ cài chính chủ từ vivo).
+- Windows 10 hoặc Windows 11 (tự động dò thư mục cài vivo PC Suite từ Registry, mặc định `C:\Program Files (x86)\pcsuite`, hoặc tải bộ cài chính chủ ngay trong app).
 - Xác nhận hộp thoại quyền Administrator (UAC) khi mở ứng dụng để app có quyền ghi vào `Program Files (x86)`.
 
 <a name="cach-dung"></a>
-## Cách dùng
+## Cách dùng nhanh (3 bước)
 
-1. Mở **`VivoPCSuiteToolkit.exe`** (xác nhận UAC).
-2. Nếu chưa cài app hoặc muốn lên bản mới nhất, bấm **Tải về** (`TAI_BAN_MOI`) để tải bộ cài `.exe` từ máy chủ vivo và cài đặt.
-3. Bấm **Chạy ngay** (`VIET_HOA`) hoặc **Chạy nhanh toàn bộ** ở góc trên để sao lưu bản gốc, vá tiếng Việt, dọn cache tạm và mở lại vivo PC Suite.
+1. Tải và mở **[VivoPCSuiteToolkit.exe](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)** (nếu Windows SmartScreen hiện cảnh báo, bấm **More info → Run anyway**, rồi chọn **Yes** ở hộp thoại UAC).
+2. Nếu chưa cài vivo PC Suite hoặc đang dùng bản cũ, bấm **Tải về** (`TAI_BAN_MOI`) để tải bộ cài chính chủ từ máy chủ vivo và cài đặt.
+3. Bấm **Chạy ngay** (`VIET_HOA`) hoặc **Chạy nhanh toàn bộ** ở góc trên để sao lưu bản gốc, vá tiếng Việt, dọn cache tạm và tự mở lại vivo PC Suite.
 4. Theo dõi tiến trình trực tiếp tại khung **Console Log** bên dưới (có nút **Sao chép** và **Xuất .txt** để gửi log cho dev khi cần hỗ trợ).
 
 ## Các tính năng trong app
 
-| Mã tác vụ | Chức năng |
+| Mã tác vụ / Mục | Chức năng |
 |---|---|
-| `VIET_HOA` | Sao lưu bản gốc, vá tiếng Việt cho `app.asar`, `vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`, dọn cache tạm và mở lại app. |
-| `KHOI_PHUC` | Khôi phục file gốc từ `_backup\app.asar` và `_backup_mirror`. |
-| `QUET_CHUOI` | Quét các chuỗi UI tiếng Trung mới xuất hiện sau khi app cập nhật và xuất ra `missing_new.json`. |
+| `VIET_HOA` | Sao lưu bản gốc theo đúng phiên bản, vá tiếng Việt cho `app.asar` và các module Qt (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), dọn cache tạm và mở lại app (giữ nguyên quyền user chuẩn để kéo-thả tệp bình thường). |
+| `KHOI_PHUC` | Khôi phục file gốc từ `_backup\app.asar` và `_backup_mirror` (tự chặn nếu phát hiện bản sao lưu lệch phiên bản PC Suite đang cài). |
+| `QUET_CHUOI` | Quét đa tầng các chuỗi UI tiếng Trung mới xuất hiện sau khi app cập nhật và xuất ra `missing_new.json`. |
 | `DON_CACHE` | Xóa `Cache`, `Code Cache`, `GPUCache`, `DawnCache` trong `%AppData%\pcsuite` mà không xóa dữ liệu ghép nối hay database. |
 | `AUTO_UPDATE` | Tắt hoặc bật lại cơ chế tự cập nhật ngầm (`update.exe`, `app-update.yml`). |
 | `TASK_AUTO` | Đăng ký hoặc gỡ tác vụ Task Scheduler kiểm tra lúc đăng nhập Windows để tự vá lại khi app vừa cập nhật. |
-| `TAI_BAN_MOI` | Đọc `latest.yml` từ máy chủ vivo, tải bộ cài Windows mới nhất và kiểm tra SHA-512 cùng chữ ký số. |
+| `TAI_BAN_MOI` | Đọc `latest.yml` từ máy chủ vivo, tải bộ cài Windows mới nhất kèm thanh tiến độ `%` thời gian thực, xác minh SHA-512 và chữ ký số. |
 | `GO_SACH` | Gỡ sạch hoàn toàn mọi phiên bản vivo PC Suite / Office Suite (services, tiến trình, thư mục cài đặt, AppData, ProgramData, Registry, Firewall, shortcut). Giữ nguyên thư mục sao lưu trong `Documents\vivo办公套件`. |
+| **Từ điển cá nhân** | Tra cứu, tìm kiếm và chỉnh sửa trực tiếp hơn 6.200 chuỗi tiếng Trung → tiếng Việt ngay trong ứng dụng, thêm chuỗi mới, khôi phục mặc định và bấm **Áp dụng (Việt Hóa)** ngay. |
+| **Tổng quan & Cài đặt** | Tự động dò thư mục cài đặt từ Registry, hiển thị trạng thái thực tế (phiên bản PC Suite, Đã Việt hóa / Bản gốc, Auto-Update, Task tự vá) và kiểm tra bản cập nhật mới cho Toolkit. |
 
 ## Tùy chỉnh bản dịch
 
-Đặt file `custom_vi.json` ngay cạnh `VivoPCSuiteToolkit.exe` (hoặc mở qua tab **Trình quản lý tệp → Mở custom_vi.json**), thêm cặp `"Chuỗi gốc": "Bản dịch mới"` rồi chạy lại **Việt Hóa**. Các mục trong file này luôn được ưu tiên ghi đè lên từ điển mặc định.
+Vào tab **Từ điển cá nhân** ngay trong app để tìm kiếm theo tiếng Trung hoặc tiếng Việt, bấm **Sửa** để đổi bản dịch theo ý muốn (hoặc bấm **+ Thêm mới** cho chuỗi chưa có), rồi bấm **Áp dụng (Việt Hóa)**.
+
+Nếu muốn sao lưu hoặc chia sẻ từ điển cá nhân, bấm **Mở JSON** ở góc dưới tab để mở `user_custom_vi.json` (hoặc đặt file này cạnh `VivoPCSuiteToolkit.exe`). Các mục cá nhân luôn được ưu tiên cao nhất và không bị ghi đè khi nâng cấp Toolkit bản mới.
 
 ## Cấu trúc mã nguồn
 

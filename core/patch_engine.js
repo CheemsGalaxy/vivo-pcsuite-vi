@@ -8,19 +8,55 @@ const args = process.argv.slice(2);
 const installDir = args[0] || 'C:\\Program Files (x86)\\pcsuite';
 const coreDir = __dirname;
 const origAsarPath = path.join(installDir, 'resources', 'app.asar');
-const tempOutPath = path.join(coreDir, 'app.asar.tmp');
+// default temp output inside resources dir so final swap is an atomic rename
+const tempOutPath = args[1] || path.join(installDir, 'resources', 'app.asar.tmp');
 
 if (!fs.existsSync(origAsarPath)) {
   console.error('[ERROR] Khong tim thay file:', origAsarPath);
   process.exit(1);
 }
 
-// 1. Load dictionaries (custom_vi.json overrides dictionary_vi.json)
+// check electron fuse sentinel so future builds enabling ASAR integrity validation warn early
+(function checkElectronFuse() {
+  try {
+    const exePath = path.join(installDir, 'pcsuite.exe');
+    if (!fs.existsSync(exePath)) return;
+    const fd = fs.openSync(exePath, 'r');
+    try {
+      const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX', 'ascii');
+      const chunkSize = 4 * 1024 * 1024;
+      const buf = Buffer.allocUnsafe(chunkSize + 64);
+      const stat = fs.fstatSync(fd);
+      let pos = 0;
+      while (pos < stat.size) {
+        const n = fs.readSync(fd, buf, 0, Math.min(chunkSize + 64, stat.size - pos), pos);
+        const idx = buf.subarray(0, n).indexOf(sentinel);
+        if (idx !== -1 && idx + sentinel.length + 7 < n) {
+          const fuseStart = idx + sentinel.length + 2;
+          const asarIntegrity = buf[fuseStart + 4];
+          if (asarIntegrity === 0x31) {
+            console.warn('[WARN] Phat hien Electron Fuse EnableEmbeddedAsarIntegrityValidation=1 trong pcsuite.exe! Ban PC Suite nay co the tu choi chay neu sua app.asar.');
+          }
+          break;
+        }
+        if (pos + chunkSize >= stat.size) break;
+        pos += chunkSize;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+})();
+
+// 1. Load dictionaries (user_custom_vi.json > custom_vi.json > dictionary_vi.json)
 const baseDict = JSON.parse(fs.readFileSync(path.join(coreDir, 'dictionary_vi.json'), 'utf8'));
 const customDictPath = path.join(coreDir, 'custom_vi.json');
-const customDict = fs.existsSync(customDictPath)
-  ? JSON.parse(fs.readFileSync(customDictPath, 'utf8'))
-  : {};
+const userCustomDictPath = path.join(coreDir, 'user_custom_vi.json');
+const customDict = Object.assign(
+  {},
+  fs.existsSync(customDictPath) ? JSON.parse(fs.readFileSync(customDictPath, 'utf8')) : {},
+  fs.existsSync(userCustomDictPath) ? JSON.parse(fs.readFileSync(userCustomDictPath, 'utf8')) : {}
+);
 
 const runtimeExtras = {
   'vivo办公套件': 'vivo Office Suite',
@@ -247,7 +283,7 @@ function readAsarFile(relPath) {
 }
 
 // pull untouched main.js from _backup when versions match so re-patching heals prior main.js edits
-function readCleanMainFromBackup() {
+function readCleanMainFromBackup(mainRelPath) {
   try {
     const bakAsarPath = path.join(installDir, '_backup', 'app.asar');
     if (!fs.existsSync(bakAsarPath)) return null;
@@ -271,7 +307,7 @@ function readCleanMainFromBackup() {
       const bakPkgBuf = readBak('package.json');
       const bakVer = bakPkgBuf ? JSON.parse(bakPkgBuf.toString('utf8')).version : null;
       if (curVer && bakVer && curVer !== bakVer) return null;
-      const bakMain = readBak('dist/electron/main.js');
+      const bakMain = readBak(mainRelPath || 'dist/electron/main.js');
       return bakMain ? bakMain.toString('utf8') : null;
     } finally {
       fs.closeSync(bFd);
@@ -295,15 +331,42 @@ function listFiles(node, prefix = '', out = []) {
 const allFiles = listFiles(origHeader);
 const replacements = new Map();
 
-// 3. Patch webpack locales-zh_CN.js dynamically (version-agnostic module IDs)
+// detect renderer root dynamically so future folder reorgs (e.g. out/renderer) keep working
+const indexHtmlEntry = allFiles.find(f => f.path === 'dist/electron/index.html')
+  || allFiles.find(f => /(^|\/)index\.html$/.test(f.path) && !f.path.includes('node_modules'));
+const rendererDir = indexHtmlEntry ? path.posix.dirname(indexHtmlEntry.path) : 'dist/electron';
+const relFromRenderer = (name) => (rendererDir && rendererDir !== '.' ? `${rendererDir}/${name}` : name);
+
+const curPkgBuf = readAsarFile('package.json');
+const currentAppVersion = (() => {
+  try {
+    const metaFile = path.join(installDir, '_backup', 'backup_meta.json');
+    if (fs.existsSync(metaFile)) {
+      const mv = JSON.parse(fs.readFileSync(metaFile, 'utf8')).appVersion;
+      if (mv && mv !== 'unknown') return mv;
+    }
+  } catch {}
+  try { return curPkgBuf ? (JSON.parse(curPkgBuf.toString('utf8')).version || 'unknown') : 'unknown'; }
+  catch { return 'unknown'; }
+})();
+
+// 3. Patch webpack locales-zh_CN.js dynamically (supports Webpack 4 & Webpack 5)
 function loadWebpackLocale(code) {
-  const sandbox = { webpackJsonp: [] };
+  const chunkMatch = code.match(/\b(?:self|window|this)\.(webpackChunk[\w$]*)\s*=/);
+  const chunkVar = chunkMatch ? chunkMatch[1] : 'webpackJsonp';
+  const sandbox = { [chunkVar]: [] };
   sandbox.this = sandbox;
+  sandbox.self = sandbox;
+  sandbox.window = sandbox;
   vm.runInNewContext(code, sandbox);
-  const [[chunkIds, rawModules]] = sandbox.webpackJsonp;
+  const arr = sandbox[chunkVar];
+  if (!Array.isArray(arr) || !arr.length || !Array.isArray(arr[0])) {
+    throw new Error(`Unsupported webpack chunk format (${chunkVar})`);
+  }
+  const [chunkIds, rawModules] = arr[0];
   const modules = {};
   const rawFns = {};
-  for (const [id, fn] of Object.entries(rawModules)) {
+  for (const [id, fn] of Object.entries(rawModules || {})) {
     rawFns[id] = fn.toString();
     if (fn.length <= 1 && rawFns[id].includes('JSON.parse(')) {
       const mod = { exports: {} };
@@ -311,73 +374,82 @@ function loadWebpackLocale(code) {
       modules[id] = mod.exports;
     }
   }
-  return { chunkIds, modules, rawFns };
+  return { chunkVar, isWp5: Boolean(chunkMatch), chunkIds, modules, rawFns };
 }
 
-const zhLocBuf = readAsarFile('dist/electron/locales-zh_CN.js');
-const viLocBuf = readAsarFile('dist/electron/locales-vi_VN.js');
+const zhLocPath = relFromRenderer('locales-zh_CN.js');
+const viLocPath = relFromRenderer('locales-vi_VN.js');
+const zhLocBuf = readAsarFile(zhLocPath);
+const viLocBuf = readAsarFile(viLocPath);
 if (zhLocBuf && viLocBuf) {
-  const zhLoc = loadWebpackLocale(zhLocBuf.toString('utf8'));
-  const viLoc = loadWebpackLocale(viLocBuf.toString('utf8'));
+  try {
+    const zhLoc = loadWebpackLocale(zhLocBuf.toString('utf8'));
+    const viLoc = loadWebpackLocale(viLocBuf.toString('utf8'));
 
-  const allViByKey = {};
-  for (const obj of Object.values(viLoc.modules)) {
-    for (const [k, v] of Object.entries(obj || {})) {
-      if (v) allViByKey[k] = v;
-    }
-  }
-
-  let locTotal = 0, locFromVi = 0, locFromDict = 0, locFallback = 0;
-  const patchedModsCode = [];
-
-  for (const [zId, zObj] of Object.entries(zhLoc.modules)) {
-    const outObj = {};
-    for (const [k, zVal] of Object.entries(zObj)) {
-      locTotal++;
-      const viVal = allViByKey[k];
-      const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
-      const vNfc = typeof viVal === 'string' ? viVal.normalize('NFC') : '';
-      if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
-        outObj[k] = customDict[zNfc];
-        locFromDict++;
-      } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
-        outObj[k] = customDict[vNfc];
-        locFromDict++;
-      } else if (viVal) {
-        outObj[k] = viVal;
-        if (typeof zVal === 'string' && !fullMap.has(zVal)) fullMap.set(zVal, viVal);
-        locFromVi++;
-      } else if (typeof zVal === 'string' && fullMap.has(zVal)) {
-        outObj[k] = fullMap.get(zVal);
-        locFromDict++;
-      } else if (typeof zVal === 'string' && fullMap.has(zVal.trim())) {
-        outObj[k] = fullMap.get(zVal.trim());
-        locFromDict++;
-      } else {
-        outObj[k] = zVal;
-        locFallback++;
+    const allViByKey = {};
+    for (const obj of Object.values(viLoc.modules)) {
+      for (const [k, v] of Object.entries(obj || {})) {
+        if (v) allViByKey[k] = v;
       }
     }
-    const jsonLit = JSON.stringify(JSON.stringify(outObj));
-    patchedModsCode.push(`${zId}:function(e){e.exports=JSON.parse(${jsonLit})}`);
-  }
 
-  // preserve non-JSON webpack context modules verbatim
-  for (const [id, fnSrc] of Object.entries(zhLoc.rawFns)) {
-    if (!Object.prototype.hasOwnProperty.call(zhLoc.modules, id)) {
-      patchedModsCode.push(`${id}:${fnSrc}`);
+    let locTotal = 0, locFromVi = 0, locFromDict = 0, locFallback = 0;
+    const patchedModsCode = [];
+
+    for (const [zId, zObj] of Object.entries(zhLoc.modules)) {
+      const outObj = {};
+      for (const [k, zVal] of Object.entries(zObj)) {
+        locTotal++;
+        const viVal = allViByKey[k];
+        const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
+        const vNfc = typeof viVal === 'string' ? viVal.normalize('NFC') : '';
+        if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
+          outObj[k] = customDict[zNfc];
+          locFromDict++;
+        } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
+          outObj[k] = customDict[vNfc];
+          locFromDict++;
+        } else if (viVal) {
+          outObj[k] = viVal;
+          if (typeof zVal === 'string' && !fullMap.has(zVal)) fullMap.set(zVal, viVal);
+          locFromVi++;
+        } else if (typeof zVal === 'string' && fullMap.has(zVal)) {
+          outObj[k] = fullMap.get(zVal);
+          locFromDict++;
+        } else if (typeof zVal === 'string' && fullMap.has(zVal.trim())) {
+          outObj[k] = fullMap.get(zVal.trim());
+          locFromDict++;
+        } else {
+          outObj[k] = zVal;
+          locFallback++;
+        }
+      }
+      const jsonLit = JSON.stringify(JSON.stringify(outObj));
+      patchedModsCode.push(`${zId}:function(e){e.exports=JSON.parse(${jsonLit})}`);
     }
-  }
 
-  const outJs = `(this.webpackJsonp=this.webpackJsonp||[]).push([${JSON.stringify(zhLoc.chunkIds)},{${patchedModsCode.join(',')}}]);`;
-  new vm.Script(outJs);
-  replacements.set('dist/electron/locales-zh_CN.js', Buffer.from(outJs, 'utf8'));
-  console.log(`[OK] locales-zh_CN.js: ${locTotal} khoa (vi_VN goc: ${locFromVi}, tu dien: ${locFromDict}, chua dich: ${locFallback})`);
+    // preserve non-JSON webpack context modules verbatim
+    for (const [id, fnSrc] of Object.entries(zhLoc.rawFns)) {
+      if (!Object.prototype.hasOwnProperty.call(zhLoc.modules, id)) {
+        patchedModsCode.push(`${id}:${fnSrc}`);
+      }
+    }
+
+    const hostObj = zhLoc.isWp5 ? 'self' : 'this';
+    const outJs = `(${hostObj}.${zhLoc.chunkVar}=${hostObj}.${zhLoc.chunkVar}||[]).push([${JSON.stringify(zhLoc.chunkIds)},{${patchedModsCode.join(',')}}]);`;
+    new vm.Script(outJs);
+    replacements.set(zhLocPath, Buffer.from(outJs, 'utf8'));
+    console.log(`[OK] ${path.posix.basename(zhLocPath)}: ${locTotal} khoa (vi_VN goc: ${locFromVi}, tu dien: ${locFromDict}, chua dich: ${locFallback})`);
+  } catch (e) {
+    console.warn(`[WARN] Bo qua webpack locale chunk (${e.message}), chuyen sang va tinh/runtime.`);
+  }
 }
 
 // 4. Patch locales/zh_CN/framework.json
-const zhFwBuf = readAsarFile('dist/electron/locales/zh_CN/framework.json');
-const viFwBuf = readAsarFile('dist/electron/locales/vi_VN/framework.json');
+const zhFwPath = relFromRenderer('locales/zh_CN/framework.json');
+const viFwPath = relFromRenderer('locales/vi_VN/framework.json');
+const zhFwBuf = readAsarFile(zhFwPath);
+const viFwBuf = readAsarFile(viFwPath);
 if (zhFwBuf && viFwBuf) {
   const zhFw = JSON.parse(zhFwBuf.toString('utf8'));
   const viFw = JSON.parse(viFwBuf.toString('utf8'));
@@ -401,7 +473,7 @@ if (zhFwBuf && viFwBuf) {
   }
   const outFwStr = JSON.stringify(outFw, null, 2);
   JSON.parse(outFwStr);
-  replacements.set('dist/electron/locales/zh_CN/framework.json', Buffer.from(outFwStr, 'utf8'));
+  replacements.set(zhFwPath, Buffer.from(outFwStr, 'utf8'));
   console.log(`[OK] locales/zh_CN/framework.json: ${Object.keys(outFw).length} khoa`);
 }
 
@@ -462,9 +534,12 @@ const runtimeScript = `(function(){
   var SINGLE_CHAR_EXACT = { '休': 'Nghỉ', '班': 'Làm' };
   var GAN_MAP = {'甲':'Giáp','乙':'Ất','丙':'Bính','丁':'Đinh','戊':'Mậu','己':'Kỷ','庚':'Canh','辛':'Tân','壬':'Nhâm','癸':'Quý'};
   var ZHI_MAP = {'子':'Tý','丑':'Sửu','寅':'Dần','卯':'Mão','辰':'Thìn','巳':'Tỵ','午':'Ngọ','未':'Mùi','申':'Thân','酉':'Dậu','戌':'Tuất','亥':'Hợi'};
+  var MISS_CACHE = Object.create(null);
+  var missCount = 0;
 
   function translateStr(raw) {
     if (!raw || !CJK.test(raw) || PATH_GUARD.test(raw)) return raw;
+    if (MISS_CACHE[raw]) return raw;
     var trimmed = raw.trim();
     if (SINGLE_CHAR_EXACT[trimmed]) return raw.replace(trimmed, SINGLE_CHAR_EXACT[trimmed]);
     if (DICT[trimmed]) return raw.replace(trimmed, DICT[trimmed]);
@@ -482,6 +557,99 @@ const runtimeScript = `(function(){
     s = s.replace(/为\\s*[“"]([^”"]+)[”"]\\s*开启丢失模式/g, 'Bật Chế độ mất cho "$1"');
     s = s.replace(/清除\\s*[“"]([^”"]+)[”"]\\s*的全部数据/g, 'Xóa toàn bộ dữ liệu của "$1"');
     s = s.replace(/指令记录保存\\s*(\\d+)\\s*天/g, 'Lịch sử lệnh được lưu $1 ngày');
+    // dynamic templates for delete / transfer / backup / restore / sync / schedule
+    s = s.replace(/确定永久删除\\s*(\\d+)\\s*个项目吗[？?]/g, 'Bạn có chắc muốn xóa vĩnh viễn $1 mục không?');
+    s = s.replace(/确定从所有设备及云端删除\\s*(\\d+)\\s*个项目吗[？?]/g, 'Bạn có chắc muốn xóa $1 mục khỏi tất cả thiết bị và Cloud không?');
+    s = s.replace(/永久删除\\s*(\\d+)\\s*个项目[？?]/g, 'Xóa vĩnh viễn $1 mục?');
+    s = s.replace(/从(?:电脑|套件)、云端及其他同步设备中(Vĩnh viễn|永久)?删除此图片[？?]/g, function(_, f){
+      return f ? 'Xóa vĩnh viễn ảnh này khỏi PC, Cloud và các thiết bị đồng bộ khác?' : 'Xóa ảnh này khỏi PC, Cloud và các thiết bị đồng bộ khác?';
+    });
+    s = s.replace(/从(?:电脑|套件)、云端及其他同步设备中(Vĩnh viễn|永久)?删除此视频[？?]/g, function(_, f){
+      return f ? 'Xóa vĩnh viễn video này khỏi PC, Cloud và các thiết bị đồng bộ khác?' : 'Xóa video này khỏi PC, Cloud và các thiết bị đồng bộ khác?';
+    });
+    s = s.replace(/从(?:电脑|套件)、云端及其他同步设备中(Vĩnh viễn|永久)?删除全部项目[？?]/g, function(_, f){
+      return f ? 'Xóa vĩnh viễn tất cả mục khỏi PC, Cloud và các thiết bị đồng bộ khác?' : 'Xóa tất cả mục khỏi PC, Cloud và các thiết bị đồng bộ khác?';
+    });
+    s = s.replace(/从(?:电脑|套件)、云端及其他同步设备中(Vĩnh viễn|永久)?删除\\s*(\\d+)\\s*个项目[？?]/g, function(_, f, n){
+      return f ? ('Xóa vĩnh viễn ' + n + ' mục khỏi PC, Cloud và các thiết bị đồng bộ khác?') : ('Xóa ' + n + ' mục khỏi PC, Cloud và các thiết bị đồng bộ khác?');
+    });
+    s = s.replace(/删除\\s*(\\d+)\\s*个项目[？?]/g, 'Xóa $1 mục?');
+    s = s.replace(/正在下载\\s*(\\d+)\\s*个项目/g, 'Đang tải xuống $1 mục');
+    s = s.replace(/正在上传\\s*(\\d+)\\s*个项目/g, 'Đang tải lên $1 mục');
+    s = s.replace(/正在备份\\s*([\\d.]+%)/g, 'Đang sao lưu $1');
+    s = s.replace(/正在恢复\\s*([\\d.]+%)/g, 'Đang khôi phục $1');
+    s = s.replace(/已优化\\s*(.+?)\\s*空间/g, 'Đã tối ưu $1 dung lượng');
+    s = s.replace(/正在转文本[，、]文本整理/g, 'Đang chuyển thành văn bản & sắp xếp');
+    s = s.replace(/正在转文本/g, 'Đang chuyển thành văn bản');
+    s = s.replace(/正在文本整理/g, 'Đang sắp xếp văn bản');
+    s = s.replace(/来自录音机/g, 'Từ Ghi âm');
+    s = s.replace(/## 以下内容为\\s*(.+?)\\s*的发言的总结/g, '## Tóm tắt phát biểu của $1');
+    s = s.replace(/通过链接进行分享，需要开启(.+?)同步开关后重试。/g, 'Để chia sẻ qua liên kết, vui lòng bật đồng bộ $1 rồi thử lại.');
+    s = s.replace(/此(.+?)已被加密/g, '$1 này đã được mã hóa');
+    s = s.replace(/已成功保存到原子笔记[“"](.+?)[”"]/g, 'Đã lưu thành công vào Ghi chú "$1"');
+    s = s.replace(/含有(.+?)的笔记、待办/g, 'Ghi chú & việc cần làm có chứa $1');
+    s = s.replace(/含有(.+?)的笔记/g, 'Ghi chú có chứa $1');
+    s = s.replace(/一次最多只可同时上传(\\d+)个文件进入[！!]/g, 'Chỉ có thể tải lên tối đa $1 tệp cùng lúc!');
+    s = s.replace(/1\\. 若您使用的是vivo手机，请安装vivo\\s*(.+?)应用（版本高于(.+?)）后重试。/g, '1. Nếu dùng điện thoại vivo, hãy cài ứng dụng vivo $1 (phiên bản cao hơn $2) rồi thử lại.');
+    s = s.replace(/2\\. 若您使用的是非vivo手机，暂不支持导入，请复制内容后使用。/g, '2. Nếu không phải điện thoại vivo, hiện chưa hỗ trợ nhập trực tiếp, vui lòng sao chép nội dung để sử dụng.');
+    s = s.replace(/(.+?)的“备份至电脑”页已打开，请前往(.+?)操作/g, 'Trang "Sao lưu về PC" trên $1 đã mở, vui lòng thao tác trên $2');
+    s = s.replace(/详细信息请前往(.+?)的“备份与恢复”查看。/g, 'Xem chi tiết tại mục "Sao lưu & khôi phục" trên $1.');
+    s = s.replace(/成功备份\\s*([^，]+)，(\\d+)\\s*项失败，用时([^，]+)，?(.*)/g, 'Đã sao lưu $1 ($2 mục lỗi), thời gian $3 $4');
+    s = s.replace(/已恢复完成\\s*([^，]+)，预计还剩([^。]+)。?/g, 'Đã khôi phục $1, ước tính còn $2.');
+    s = s.replace(/成功恢复\\s*([^，]+)，(\\d+)\\s*项失败，用时([^，]+)，?(.*)/g, 'Đã khôi phục $1 ($2 mục lỗi), thời gian $3 $4');
+    s = s.replace(/电脑的存储空间不足，可清理空间后重试（需大于\\s*([^）]+)），或在设置中更改备份的存储位置/g, 'Dung lượng PC không đủ (cần > $1). Hãy dọn bớt hoặc đổi vị trí lưu sao lưu trong Cài đặt');
+    s = s.replace(/[“"](.+?)[”"](?:的)?图片视频备份已暂停。?/g, 'Sao lưu ảnh & video của "$1" đã tạm dừng.');
+    s = s.replace(/当前处于云连接状态，每日传输数据限额为\\s*([^（]+)（当前剩余\\s*([^）]+)），不足以传输所选文件。如需继续传输，请使用 USB 连接该设备。/g, 'Đang kết nối Cloud (giới hạn $1/ngày, còn $2), không đủ để truyền tệp đã chọn. Hãy dùng cáp USB.');
+    s = s.replace(/当前处于云连接状态，仅支持([^\\s]+)\\s*([^\\s]+)\\s*以下图片，如需([^\\s]+)较大图片，请使用 USB 连接该设备。/g, 'Đang kết nối Cloud (chỉ hỗ trợ ảnh dưới $2). Hãy dùng cáp USB cho ảnh lớn hơn.');
+    s = s.replace(/当前处于云连接状态，每日传输数据限额为\\s*([^（]+)（当前剩余\\s*([^）]+)），不足以([^\\s]+)该图片。如需([^\\s]+)较大图片，请使用 USB 连接该设备。{1,2}/g, 'Đang kết nối Cloud (giới hạn $1/ngày, còn $2), không đủ để truyền ảnh này. Hãy dùng cáp USB.');
+    s = s.replace(/当前处于云连接状态，如需([^，]+)，请使用 USB 连接该设备。/g, 'Đang kết nối Cloud. Để $1, vui lòng kết nối thiết bị bằng USB.');
+    s = s.replace(/设备占线，(.+?)已连接/g, 'Thiết bị đang bận, $1 đã kết nối');
+    s = s.replace(/开启(.+?)的蓝牙和WLAN开关[；;]?/g, 'Bật Bluetooth và Wi-Fi trên $1;');
+    s = s.replace(/手机\\/平板接入同一网络[“"](.+?)[”"]，并保持解锁亮屏。/g, 'Kết nối điện thoại/máy tính bảng vào cùng mạng "$1" và giữ màn hình mở khóa.');
+    s = s.replace(/[“"](.+?)[”"]暂时无法连接/g, 'Tạm thời không thể kết nối "$1"');
+    s = s.replace(/办公套件仅支持连接一部([^，]+)，连接[“"](.+?)[”"]，将自动断开[“"](.+?)[”"]的连接。/g, 'Chỉ hỗ trợ kết nối một $1 cùng lúc. Kết nối "$2" sẽ tự ngắt "$3".');
+    s = s.replace(/是否连接[“"](.+?)[”"][？?]/g, 'Kết nối "$1"?');
+    s = s.replace(/因为(.+?)安全策略限制，暂时无法发现周围的(.+?)，请您使用扫码连接。/g, 'Do chính sách bảo mật của $1, không thể tự tìm $2 xung quanh. Vui lòng quét mã QR để kết nối.');
+    s = s.replace(/请将(.+?)接入\\s*([^，]+)，并保持解锁亮屏。/g, 'Hãy kết nối $1 vào $2 và giữ màn hình mở khóa.');
+    s = s.replace(/请将(.+?)接入同一网络，并保持(.+?)解锁亮屏。/g, 'Hãy kết nối $1 vào cùng mạng và giữ màn hình mở khóa.');
+    s = s.replace(/请将(.+?)与电脑接入同一 WLAN 网络后重试。/g, 'Hãy kết nối $1 và PC vào cùng mạng Wi-Fi rồi thử lại.');
+    s = s.replace(/(.+?)信息获取失败，请重新连接(.+)/g, 'Không thể lấy thông tin $1, vui lòng kết nối lại $2');
+    s = s.replace(/请前往(.+?)[“"]相册[”"]同意隐私政策后重试/g, 'Vui lòng mở "Album" trên $1 để đồng ý chính sách quyền riêng tư rồi thử lại');
+    s = s.replace(/关闭(.+?)同步开关/g, 'Tắt đồng bộ $1');
+    s = s.replace(/(\\d+)\\s*小时/g, '$1 giờ');
+    s = s.replace(/(\\d+)\\s*分钟/g, '$1 phút');
+    s = s.replace(/(\\d+)\\s*秒/g, '$1 giây');
+    s = s.replace(/每(\\d+)天/g, 'Mỗi $1 ngày');
+    s = s.replace(/每(\\d+)周/g, 'Mỗi $1 tuần');
+    s = s.replace(/每(\\d+)月/g, 'Mỗi $1 tháng');
+    s = s.replace(/每(\\d+)年/g, 'Mỗi $1 năm');
+    s = s.replace(/日程将(.+?)重复/g, 'Lịch biểu sẽ lặp lại $1');
+    s = s.replace(/钉钉日程（(.+?)）/g, 'Lịch DingTalk ($1)');
+    s = s.replace(/飞书（(.+?)）/g, 'Lark / Feishu ($1)');
+    s = s.replace(/CalDAV账号（(.+?)）/g, 'Tài khoản CalDAV ($1)');
+    s = s.replace(/已于\\s*(.+?)\\s*过期/g, 'Đã hết hạn vào $1');
+    s = s.replace(/将于\\s*(.+?)\\s*到期/g, 'Sẽ hết hạn vào $1');
+    s = s.replace(/将于\\s*(.+?)\\s*生效/g, 'Sẽ có hiệu lực vào $1');
+    s = s.replace(/权限：([^·]+)·\\s*(.+)/g, 'Quyền: $1 · $2');
+    s = s.replace(/(\\d{2}:\\d{2}:\\d{2}|\\d{4}\\/\\d{2}\\/\\d{2})\\s*同步/g, 'Đồng bộ lúc $1');
+    s = s.replace(/至(\\d{2}:\\d{2})/g, 'đến $1');
+    s = s.replace(/(\\d{4})年(\\d{1,2})月(?!\\d)/g, 'Tháng $2/$1');
+    s = s.replace(/伊斯兰历(\\d+)年/g, 'Lịch Hồi giáo năm $1');
+    s = s.replace(/周([一二三四五六日天])/g, function(_, d){
+      return { '一':'T2','二':'T3','三':'T4','四':'T5','五':'T6','六':'T7','日':'CN','天':'CN' }[d] || d;
+    });
+    s = s.replace(/开始\\s*[:：]/g, 'Bắt đầu:');
+    s = s.replace(/-\\s*开始/g, '- Bắt đầu');
+    s = s.replace(/结束\\s*[:：]/g, 'Kết thúc:');
+    s = s.replace(/结束\\s*-/g, 'Kết thúc -');
+    s = s.replace(/非标准值\\(/g, 'Giá trị không chuẩn(');
+    s = s.replace(/传输异常[，,]?/g, 'Lỗi truyền tải, ');
+    s = s.replace(/加锁笔记[：:]/g, 'Ghi chú đã khóa: ');
+    s = s.replace(/标准\\(/g, 'Giờ chuẩn(');
+    s = s.replace(/意见反馈/g, 'Góp ý & phản hồi');
+    s = s.replace(/反馈码[：:]/g, 'Mã phản hồi:');
+    s = s.replace(/文件[：:]/g, 'Tệp: ');
+    s = s.replace(/(\\d+)\\s*个(?=\\s*(?:Ảnh|Video|Tệp|Ghi chú|Mục|ảnh|video|tệp|ghi chú))/g, '$1 ');
     s = s.replace(/(\\|\\s*)(安装包|图片|视频|音频|文档|压缩包|微信|其他|下载|截屏|录屏|相册|相机)/g, function(_, sep, cat){
       return sep + (CAT_MAP[cat] || cat);
     });
@@ -501,6 +669,11 @@ const runtimeScript = `(function(){
         s = s.split(p).join(DICT[p]);
         if (!CJK.test(s)) break;
       }
+    }
+    if (s === raw) {
+      if (missCount >= 500) { MISS_CACHE = Object.create(null); missCount = 0; }
+      MISS_CACHE[raw] = 1;
+      missCount++;
     }
     return s;
   }
@@ -589,12 +762,31 @@ const runtimeScript = `(function(){
     if (document.title && CJK.test(document.title)) document.title = translateStr(document.title);
     if (!document.body) return;
     processNode(document.body);
+    var pending = [];
+    var rafScheduled = false;
+    function flushPending() {
+      rafScheduled = false;
+      var batch = pending;
+      pending = [];
+      for (var i = 0; i < batch.length; i++) {
+        if (batch[i] && batch[i].isConnected !== false) processNode(batch[i]);
+      }
+    }
+    function enqueue(node) {
+      if (!node || (node.nodeType !== 1 && node.nodeType !== 3)) return;
+      pending.push(node);
+      if (!rafScheduled) {
+        rafScheduled = true;
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flushPending);
+        else setTimeout(flushPending, 16);
+      }
+    }
     new MutationObserver(function(mutations){
       for (var i = 0; i < mutations.length; i++) {
         var m = mutations[i];
-        if (m.type === 'characterData' || m.type === 'attributes') processNode(m.target);
+        if (m.type === 'characterData' || m.type === 'attributes') enqueue(m.target);
         else if (m.type === 'childList') {
-          for (var j = 0; j < m.addedNodes.length; j++) processNode(m.addedNodes[j]);
+          for (var j = 0; j < m.addedNodes.length; j++) enqueue(m.addedNodes[j]);
         }
       }
     }).observe(document.body, {
@@ -1089,7 +1281,12 @@ for (const { path: p, node } of allFiles) {
     let changed = false;
     if (html.includes('vivo办公套件')) { html = html.replaceAll('vivo办公套件', 'vivo Office Suite'); changed = true; }
     if (html.includes('模块分享预览')) { html = html.replaceAll('模块分享预览', 'Xem trước chia sẻ'); changed = true; }
-    if (['dist/electron/index.html', 'dist/electron/child-window.html', 'dist/electron/module-share-preview.html'].includes(p)) {
+    const injectTargets = [
+      relFromRenderer('index.html'),
+      relFromRenderer('child-window.html'),
+      relFromRenderer('module-share-preview.html')
+    ];
+    if (injectTargets.includes(p)) {
       if (!html.includes('vi_runtime_l10n.js')) {
         html = html.replace('</head>', '<script src="vi_runtime_l10n.js"></script></head>');
         changed = true;
@@ -1097,10 +1294,10 @@ for (const { path: p, node } of allFiles) {
     }
     if (changed) { replacements.set(p, Buffer.from(html, 'utf8')); filesPatched++; }
   } else if (p.endsWith('.js')) {
-    const isMain = p === 'dist/electron/main.js';
+    const isMain = p === relFromRenderer('main.js');
     if (isMain) {
       // never run UI string replacements on Electron main.js; only append the isolated web-contents hook
-      let mainCode = readCleanMainFromBackup() || readAsarFile(p).toString('utf8');
+      let mainCode = readCleanMainFromBackup(p) || readAsarFile(p).toString('utf8');
       mainCode = mainCode.replace(/\r?\n?;(?:\(function\(\)|\(\(\)=>)\{if\(global\.__VIVO_VI_WEBCONTENTS_HOOK__\)return;[\s\S]*?\}\)\(\);\r?\n?$/, '');
       const hookSnippet = `\n;(()=>{if(global.__VIVO_VI_WEBCONTENTS_HOOK__)return;global.__VIVO_VI_WEBCONTENTS_HOOK__=true;try{const {app}=require("electron"),fs=require("fs"),path=require("path");let cached=null;const getCode=()=>{if(cached!==null)return cached;try{cached=fs.readFileSync(path.join(__dirname,"vi_runtime_l10n.js"),"utf8");}catch(e){cached="";}return cached;};if(app&&typeof app.on==="function"){app.on("web-contents-created",(_,wc)=>{const inject=()=>{try{if(!wc||wc.isDestroyed())return;const url=wc.getURL()||"";if(!/^https?:\\/\\//i.test(url))return;const code=getCode();if(code)wc.executeJavaScript(code,true).catch(()=>{});}catch(e){}};wc.on("dom-ready",inject);wc.on("did-finish-load",inject);wc.on("did-navigate-in-page",inject);});}}catch(e){}})();\n`;
       const patchedMain = mainCode + hookSnippet;
@@ -1138,14 +1335,22 @@ function computeIntegrity(buf, blockSize = 4194304) {
 }
 
 const newHeader = JSON.parse(JSON.stringify(origHeader));
-const electronFiles = newHeader.files.dist.files.electron.files;
+let rendererFilesNode = newHeader;
+if (rendererDir && rendererDir !== '.') {
+  for (const part of rendererDir.split('/')) {
+    if (!rendererFilesNode.files) rendererFilesNode.files = {};
+    if (!rendererFilesNode.files[part]) rendererFilesNode.files[part] = { files: {} };
+    rendererFilesNode = rendererFilesNode.files[part];
+  }
+}
+const electronFiles = rendererFilesNode.files;
 const hasIntegrity = Boolean(electronFiles['index.html'] && electronFiles['index.html'].integrity);
 electronFiles['vi_runtime_l10n.js'] = {
   size: runtimeScriptBuf.length,
   offset: '0',
   ...(hasIntegrity ? { integrity: computeIntegrity(runtimeScriptBuf) } : {})
 };
-replacements.set('dist/electron/vi_runtime_l10n.js', runtimeScriptBuf);
+replacements.set(relFromRenderer('vi_runtime_l10n.js'), runtimeScriptBuf);
 
 const entries = [];
 function collect(oNode, nNode, prefix = '') {
@@ -1313,17 +1518,55 @@ function rebuildPolishedQm(qmBuf, polishMap) {
   return { buf: Buffer.concat(outParts), replaced };
 }
 
+function getPeIdentity(buf) {
+  let stamp = 0;
+  try {
+    if (buf.length > 0x40 && buf[0] === 0x4d && buf[1] === 0x5a) {
+      const peOff = buf.readUInt32LE(0x3c);
+      if (peOff + 12 <= buf.length && buf.toString('ascii', peOff, peOff + 4) === 'PE\0\0') {
+        stamp = buf.readUInt32LE(peOff + 8);
+      }
+    }
+  } catch {}
+  return `${buf.length}:${stamp}`;
+}
+
+function loadMirrorMeta(metaPath) {
+  try {
+    return fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {};
+  } catch {
+    return {};
+  }
+}
+
 function patchQtBinaryInPlace(relPath) {
   const fullPath = path.join(installDir, relPath);
   if (!fs.existsSync(fullPath)) return;
 
   const bakDir = path.join(installDir, '_backup_mirror');
   fs.mkdirSync(bakDir, { recursive: true });
-  const bakFile = path.join(bakDir, path.basename(relPath));
-  if (!fs.existsSync(bakFile)) fs.copyFileSync(fullPath, bakFile);
+  const baseName = path.basename(relPath);
+  const bakFile = path.join(bakDir, baseName);
+  const metaPath = path.join(bakDir, 'mirror_meta.json');
+  const meta = loadMirrorMeta(metaPath);
+
+  const curBuf = fs.readFileSync(fullPath);
+  const curPeId = getPeIdentity(curBuf);
+
+  // our in-place Qt .qm patch preserves PE size and TimeDateStamp, so a different PE identity means PC Suite upgraded
+  let needRefreshBak = !fs.existsSync(bakFile);
+  if (!needRefreshBak) {
+    const bakPeId = getPeIdentity(fs.readFileSync(bakFile));
+    if (bakPeId !== curPeId) needRefreshBak = true;
+  }
+  if (needRefreshBak) {
+    fs.writeFileSync(bakFile, curBuf);
+    console.log(`[Backup] Cap nhat ban sao luu Qt goc (${currentAppVersion}): ${baseName}`);
+  }
 
   // Always build from clean backup so zh-CN.qm slot offsets are intact
-  const buf = Buffer.from(fs.readFileSync(bakFile));
+  const cleanBuf = fs.readFileSync(bakFile);
+  const buf = Buffer.from(cleanBuf);
   const tNeedle = Buffer.from('translations', 'utf16le').swap16();
   const tPos = buf.indexOf(tNeedle);
   if (tPos === -1) return;
@@ -1394,7 +1637,14 @@ function patchQtBinaryInPlace(relPath) {
 
   targetMeta.copy(buf, zhNode.pos + 4);
   if (zh2Node) targetMeta.copy(buf, zh2Node.pos + 4);
-  fs.writeFileSync(fullPath, buf);
+  const tmpBin = fullPath + '.tmp';
+  fs.writeFileSync(tmpBin, buf);
+  fs.renameSync(tmpBin, fullPath);
+  meta[baseName] = {
+    appVersion: currentAppVersion,
+    peIdentity: curPeId
+  };
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
   console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi)`);
 }
 

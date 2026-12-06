@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use slint::{Model, ModelRc, VecModel, Weak};
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -14,6 +16,9 @@ use std::time::Duration;
 use std::os::windows::process::CommandExt;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_UI_LOG_ROWS: usize = 500;
+const DICT_PAGE_SIZE: usize = 60;
 
 const EMBED_CORE_FILES: &[(&str, &[u8])] = &[
     ("patch_engine.js", include_bytes!("../../core/patch_engine.js")),
@@ -42,6 +47,75 @@ struct SystemTime {
 #[cfg(windows)]
 extern "system" {
     fn GetLocalTime(lp_system_time: *mut SystemTime);
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct VsFixedFileInfo {
+    dw_signature: u32,
+    dw_struc_version: u32,
+    dw_file_version_ms: u32,
+    dw_file_version_ls: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "version")]
+extern "system" {
+    fn GetFileVersionInfoSizeW(lptstr_filename: *const u16, lpdw_handle: *mut u32) -> u32;
+    fn GetFileVersionInfoW(lptstr_filename: *const u16, dw_handle: u32, dw_len: u32, lp_data: *mut u8) -> i32;
+    fn VerQueryValueW(
+        p_block: *const u8,
+        lp_sub_block: *const u16,
+        lplp_buffer: *mut *const std::ffi::c_void,
+        pu_len: *mut u32,
+    ) -> i32;
+}
+
+// read PE FileVersion of pcsuite.exe (e.g. 7.0.6) instead of internal Electron package.json version (1.3.22)
+fn read_exe_file_version(exe_path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if !exe_path.exists() {
+            return None;
+        }
+        let wide: Vec<u16> = exe_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut handle: u32 = 0;
+            let size = GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle);
+            if size == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            if GetFileVersionInfoW(wide.as_ptr(), handle, size, buf.as_mut_ptr()) == 0 {
+                return None;
+            }
+            let sub_block: [u16; 2] = [b'\\' as u16, 0];
+            let mut ptr: *const std::ffi::c_void = std::ptr::null();
+            let mut len: u32 = 0;
+            if VerQueryValueW(buf.as_ptr(), sub_block.as_ptr(), &mut ptr, &mut len) == 0 || ptr.is_null() {
+                return None;
+            }
+            let info = &*(ptr as *const VsFixedFileInfo);
+            if info.dw_signature != 0xFEEF04BD {
+                return None;
+            }
+            let major = (info.dw_file_version_ms >> 16) & 0xFFFF;
+            let minor = info.dw_file_version_ms & 0xFFFF;
+            let patch = (info.dw_file_version_ls >> 16) & 0xFFFF;
+            let build = info.dw_file_version_ls & 0xFFFF;
+            if build == 0 {
+                Some(format!("{major}.{minor}.{patch}"))
+            } else {
+                Some(format!("{major}.{minor}.{patch}.{build}"))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        None
+    }
 }
 
 fn local_time_hms() -> String {
@@ -138,6 +212,9 @@ impl LogStore {
             message: message.into(),
             level,
         });
+        while model.row_count() > MAX_UI_LOG_ROWS {
+            model.remove(0);
+        }
         ui.set_log_count(model.row_count() as i32);
         ui.invoke_scroll_log_to_bottom();
     }
@@ -153,12 +230,15 @@ impl LogStore {
     fn build_report(&self, ui: &AppWindow) -> String {
         let mut out = String::new();
         out.push_str("=== VIVO PCSUITE VIET HOA TOOLKIT - DIAGNOSTIC LOG ===\r\n");
-        out.push_str("Version      : v1.0.0 (Rust/Slint Standalone)\r\n");
+        out.push_str(&format!("Version      : v{APP_VERSION} (Rust/Slint Standalone)\r\n"));
         out.push_str(&format!("Exported At  : {}\r\n", local_timestamp_compact()));
         out.push_str(&format!("Work Dir     : {}\r\n", ui.get_toolkit_dir()));
         out.push_str(&format!("Install Dir  : {}\r\n", ui.get_install_dir()));
+        out.push_str(&format!("PC Suite Ver : {} ({})\r\n", ui.get_pcsuite_version_text(), ui.get_patch_status_text()));
         out.push_str(&format!("App Status   : {} ({})\r\n", ui.get_device_status(), ui.get_app_installed_text()));
         out.push_str(&format!("Backup Status: {}\r\n", ui.get_backup_status_text()));
+        out.push_str(&format!("Auto-Update  : {}\r\n", ui.get_autoupdate_status_text()));
+        out.push_str(&format!("Task Auto    : {}\r\n", ui.get_task_status_text()));
         out.push_str(&format!("Runtime Mode : {}\r\n", ui.get_runtime_mode_text()));
         out.push_str("======================================================\r\n\r\n");
         if let Ok(guard) = self.lines.lock() {
@@ -170,6 +250,142 @@ impl LogStore {
     }
 }
 
+fn app_data_root(work_dir: &Path) -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| work_dir.to_path_buf())
+        .join("VivoPCSuiteToolkit")
+}
+
+fn config_file_path(work_dir: &Path) -> PathBuf {
+    app_data_root(work_dir).join("config.txt")
+}
+
+fn save_install_dir_config(work_dir: &Path, install_dir: &str) {
+    let cfg = config_file_path(work_dir);
+    if let Some(parent) = cfg.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(cfg, install_dir.trim());
+}
+
+fn detect_install_dir_from_registry() -> Option<PathBuf> {
+    let keys = [
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\pcsuite",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pcsuite",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pcsuite",
+    ];
+    for key in keys {
+        for value_name in ["InstallLocation", "UninstallString"] {
+            if let Ok(out) = hidden_cmd("reg").args(["query", key, "/v", value_name]).output() {
+                if !out.status.success() {
+                    continue;
+                }
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    if let Some((_, rhs)) = line.split_once("REG_SZ") {
+                        let raw = rhs.trim().trim_matches('"');
+                        let candidate = if value_name == "UninstallString" {
+                            let exe_part = raw.split(".exe").next().map(|s| format!("{s}.exe")).unwrap_or_else(|| raw.to_string());
+                            PathBuf::from(exe_part).parent().map(Path::to_path_buf)
+                        } else {
+                            Some(PathBuf::from(raw.trim_end_matches('\\')))
+                        };
+                        if let Some(dir) = candidate {
+                            if dir.join("resources").join("app.asar").exists() || dir.join("pcsuite.exe").exists() {
+                                return Some(dir);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_initial_install_dir(work_dir: &Path) -> String {
+    if let Ok(saved) = fs::read_to_string(config_file_path(work_dir)) {
+        let trimmed = saved.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(reg_dir) = detect_install_dir_from_registry() {
+        return reg_dir.to_string_lossy().to_string();
+    }
+    r"C:\Program Files (x86)\pcsuite".to_string()
+}
+
+// inspect ASAR header directly in Rust (<1ms) to check patch marker and package.json version
+fn inspect_asar(asar_path: &Path) -> Option<(bool, String)> {
+    let mut f = File::open(asar_path).ok()?;
+    let mut prefix = [0u8; 16];
+    f.read_exact(&mut prefix).ok()?;
+    let hdr_size = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]) as u64;
+    let str_size = u32::from_le_bytes([prefix[12], prefix[13], prefix[14], prefix[15]]) as usize;
+    if str_size == 0 || str_size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut hdr_buf = vec![0u8; str_size];
+    f.read_exact(&mut hdr_buf).ok()?;
+    let hdr_str = String::from_utf8_lossy(&hdr_buf);
+    let is_patched = hdr_str.contains("\"vi_runtime_l10n.js\"");
+
+    let mut version = String::from("unknown");
+    if let Some(pkg_idx) = hdr_str.rfind("\"package.json\"") {
+        let slice = &hdr_str[pkg_idx..hdr_str.len().min(pkg_idx + 512)];
+        let size = extract_json_u64(slice, "\"size\":");
+        let offset = extract_json_str_u64(slice, "\"offset\":\"");
+        if let (Some(sz), Some(off)) = (size, offset) {
+            if sz > 0 && sz < 256 * 1024 {
+                let base_offset = 8 + hdr_size;
+                if f.seek(SeekFrom::Start(base_offset + off)).is_ok() {
+                    let mut pkg_buf = vec![0u8; sz as usize];
+                    if f.read_exact(&mut pkg_buf).is_ok() {
+                        let pkg_str = String::from_utf8_lossy(&pkg_buf);
+                        if let Some(v) = extract_json_string(&pkg_str, "\"version\"") {
+                            version = v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some((is_patched, version))
+}
+
+fn extract_json_u64(s: &str, key: &str) -> Option<u64> {
+    let idx = s.find(key)? + key.len();
+    let digits: String = s[idx..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_json_str_u64(s: &str, key: &str) -> Option<u64> {
+    let idx = s.find(key)? + key.len();
+    let digits: String = s[idx..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_json_string(s: &str, key: &str) -> Option<String> {
+    let idx = s.find(key)? + key.len();
+    let rest = s[idx..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn read_backup_meta_version(bak_dir: &Path) -> Option<String> {
+    let content = fs::read_to_string(bak_dir.join("backup_meta.json")).ok()?;
+    extract_json_string(&content, "\"appVersion\"")
+}
+
+fn write_backup_meta_version(bak_dir: &Path, version: &str) {
+    let json = format!("{{\n  \"appVersion\": \"{version}\",\n  \"updatedAt\": \"{}\"\n}}\n", local_timestamp_compact());
+    let _ = fs::write(bak_dir.join("backup_meta.json"), json);
+}
+
 fn find_work_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -179,27 +395,25 @@ fn find_work_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-// store embedded core scripts in LocalAppData so Task Scheduler tasks survive temp cleanups
+// always sync built-in core files so toolkit updates ship fresh dictionaries; keep user edits in user_custom_vi.json
 fn prepare_core_dir(work_dir: &Path) -> Result<PathBuf, String> {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| work_dir.to_path_buf())
-        .join("VivoPCSuiteToolkit")
-        .join("core");
+    let base = app_data_root(work_dir).join("core");
     fs::create_dir_all(&base).map_err(|e| format!("Không tạo được thư mục core: {e}"))?;
 
     for (name, bytes) in EMBED_CORE_FILES {
         let dst = base.join(name);
-        if *name == "custom_vi.json" && dst.exists() {
-            continue;
-        }
         fs::write(&dst, bytes).map_err(|e| format!("Không ghi được {name}: {e}"))?;
     }
 
-    // let user place a custom_vi.json beside the .exe to override embedded translations
-    for ext in [work_dir.join("custom_vi.json"), work_dir.join("core").join("custom_vi.json")] {
+    let user_dict = base.join("user_custom_vi.json");
+    if !user_dict.exists() {
+        let _ = fs::write(&user_dict, "{\n}\n");
+    }
+
+    // allow optional user_custom_vi.json or custom_vi.json beside the .exe to override translations
+    for ext in [work_dir.join("user_custom_vi.json"), work_dir.join("custom_vi.json")] {
         if ext.exists() {
-            let _ = fs::copy(&ext, base.join("custom_vi.json"));
+            let _ = fs::copy(&ext, &user_dict);
             break;
         }
     }
@@ -313,11 +527,46 @@ fn log_async(weak: &Weak<AppWindow>, store: &LogStore, msg: impl Into<String>) {
                     message: message.into(),
                     level,
                 });
+                while model.row_count() > MAX_UI_LOG_ROWS {
+                    model.remove(0);
+                }
                 ui.set_log_count(model.row_count() as i32);
                 ui.invoke_scroll_log_to_bottom();
             }
         }
     });
+}
+
+fn parse_curl_percent(segment: &str) -> Option<i32> {
+    let pct_idx = segment.rfind('%')?;
+    let before = &segment[..pct_idx];
+    let num_str: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let val: f32 = num_str.parse().ok()?;
+    Some(val.round().clamp(0.0, 100.0) as i32)
+}
+
+fn set_download_progress_async(weak: &Weak<AppWindow>, pct: i32) {
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_download_progress(pct);
+        }
+    });
+}
+
+fn is_task_registered() -> bool {
+    hidden_cmd("schtasks")
+        .args(["/Query", "/TN", "VivoPCSuite_AutoPatchVi"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 fn flash_feedback(weak: Weak<AppWindow>, text: &str) {
@@ -337,6 +586,7 @@ fn flash_feedback(weak: Weak<AppWindow>, text: &str) {
 fn refresh_ui_status(ui: &AppWindow) {
     let install_dir = PathBuf::from(ui.get_install_dir().to_string());
     let pcsuite_exe = install_dir.join("pcsuite.exe");
+    let target_asar = install_dir.join("resources").join("app.asar");
     let backup_asar = install_dir.join("_backup").join("app.asar");
     let backup_mirror = install_dir.join("_backup_mirror");
 
@@ -354,6 +604,44 @@ fn refresh_ui_status(ui: &AppWindow) {
         ui.set_device_connected(false);
     }
 
+    let exe_ver = read_exe_file_version(&pcsuite_exe);
+    if let Some((is_patched, asar_ver)) = inspect_asar(&target_asar) {
+        ui.set_is_patched(is_patched);
+        ui.set_patch_status_text(if is_patched { "Đã Việt hóa" } else { "Bản gốc (chưa vá)" }.into());
+        let display_ver = exe_ver.unwrap_or(asar_ver);
+        ui.set_pcsuite_version_text(if display_ver == "unknown" { "Không rõ".into() } else { format!("v{display_ver}").into() });
+    } else if let Some(v) = exe_ver {
+        ui.set_is_patched(false);
+        ui.set_patch_status_text("Thiếu app.asar".into());
+        ui.set_pcsuite_version_text(format!("v{v}").into());
+    } else {
+        ui.set_is_patched(false);
+        ui.set_patch_status_text("Chưa cài đặt".into());
+        ui.set_pcsuite_version_text("—".into());
+    }
+
+    let yml_active = install_dir.join("resources").join("app-update.yml").exists()
+        || install_dir.join("update.exe").exists();
+    let yml_disabled = install_dir.join("resources").join("app-update.yml.disabled").exists()
+        || install_dir.join("update.exe.disabled").exists();
+    if !installed {
+        ui.set_autoupdate_blocked(false);
+        ui.set_autoupdate_status_text("Chưa cài đặt".into());
+    } else if !yml_active && yml_disabled {
+        ui.set_autoupdate_blocked(true);
+        ui.set_autoupdate_status_text("Đã tắt (an toàn)".into());
+    } else if yml_active {
+        ui.set_autoupdate_blocked(false);
+        ui.set_autoupdate_status_text("Đang bật".into());
+    } else {
+        ui.set_autoupdate_blocked(false);
+        ui.set_autoupdate_status_text("Không rõ".into());
+    }
+
+    let task_on = is_task_registered();
+    ui.set_task_enabled(task_on);
+    ui.set_task_status_text(if task_on { "Đang bật" } else { "Chưa bật" }.into());
+
     ui.set_app_installed_text(
         if installed {
             format!("Đã cài tại {}", install_dir.display())
@@ -363,11 +651,13 @@ fn refresh_ui_status(ui: &AppWindow) {
         .into(),
     );
 
+    let bak_ver = read_backup_meta_version(&install_dir.join("_backup"));
+    let bak_suffix = bak_ver.map(|v| format!(" (v{v})")).unwrap_or_default();
     ui.set_backup_status_text(
         match (backup_asar.exists(), backup_mirror.exists()) {
-            (true, true) => "Đầy đủ (_backup\\app.asar + _backup_mirror)",
-            (true, false) => "Có _backup\\app.asar",
-            (false, _) => "Chưa có (sẽ tự tạo khi chạy bước 1)",
+            (true, true) => format!("Đầy đủ{bak_suffix}"),
+            (true, false) => format!("Có _backup\\app.asar{bak_suffix}"),
+            (false, _) => "Chưa có (sẽ tự tạo khi Việt hóa)".into(),
         }
         .into(),
     );
@@ -380,11 +670,57 @@ fn refresh_ui_status(ui: &AppWindow) {
     ui.set_runtime_mode_text(admin_str.into());
 }
 
+// read process output splitting on both \r and \n so curl --progress-bar updates UI live
+fn read_stream_with_cr<R: Read>(mut reader: R, weak: &Weak<AppWindow>, store: &LogStore, parse_progress: bool) {
+    let mut buf = [0u8; 2048];
+    let mut acc: Vec<u8> = Vec::with_capacity(256);
+    let mut last_pct: i32 = -1;
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\r' || b == b'\n' {
+                if !acc.is_empty() {
+                    let s = String::from_utf8_lossy(&acc);
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        if parse_progress && b == b'\r' {
+                            if let Some(pct) = parse_curl_percent(t) {
+                                if pct != last_pct {
+                                    last_pct = pct;
+                                    set_download_progress_async(weak, pct);
+                                }
+                                acc.clear();
+                                continue;
+                            }
+                        }
+                        if !(parse_progress && t.contains('#') && parse_curl_percent(t).is_some()) {
+                            log_async(weak, store, t);
+                        }
+                    }
+                    acc.clear();
+                }
+            } else {
+                acc.push(b);
+            }
+        }
+    }
+    if !acc.is_empty() {
+        let s = String::from_utf8_lossy(&acc);
+        let t = s.trim();
+        if !t.is_empty() && !(parse_progress && t.contains('#') && parse_curl_percent(t).is_some()) {
+            log_async(weak, store, t);
+        }
+    }
+}
+
 fn stream_command(
     mut cmd: Command,
     weak: &Weak<AppWindow>,
     store: &LogStore,
     stdin_input: Option<&str>,
+    parse_progress: bool,
 ) -> Result<i32, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_input.is_some() {
@@ -407,24 +743,12 @@ fn stream_command(
     let s_err = store.clone();
     let err_thread = thread::spawn(move || {
         if let Some(err) = stderr {
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
-                let t = line.trim();
-                if !t.is_empty() {
-                    log_async(&w_err, &s_err, t);
-                }
-            }
+            read_stream_with_cr(err, &w_err, &s_err, parse_progress);
         }
     });
 
     if let Some(out) = stdout {
-        let reader = BufReader::new(out);
-        for line in reader.lines().map_while(Result::ok) {
-            let t = line.trim();
-            if !t.is_empty() {
-                log_async(weak, store, t);
-            }
-        }
+        read_stream_with_cr(out, weak, store, parse_progress);
     }
 
     let _ = err_thread.join();
@@ -457,10 +781,11 @@ fn clear_ui_cache(weak: &Weak<AppWindow>, store: &LogStore) {
     }
 }
 
+// launch via explorer.exe so pcsuite runs non-elevated and keeps Windows Drag & Drop (UIPI)
 fn launch_pcsuite(install_dir: &Path) {
     let exe = install_dir.join("pcsuite.exe");
     if exe.exists() {
-        let _ = Command::new(&exe).current_dir(install_dir).spawn();
+        let _ = hidden_cmd("explorer.exe").arg(&exe).spawn();
     }
 }
 
@@ -513,33 +838,51 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 return;
             }
 
-            log_async(weak, store, "[2/5] Đang sao lưu bản gốc...");
+            log_async(weak, store, "[2/5] Đang kiểm tra & sao lưu bản gốc...");
             let bak_dir = install_dir.join("_backup");
-            let bak_auto_dir = install_dir.join("_backup_auto");
             let _ = fs::create_dir_all(&bak_dir);
-            let _ = fs::create_dir_all(&bak_auto_dir);
             let bak_orig = bak_dir.join("app.asar");
-            if !bak_orig.exists() {
+            let (is_already_patched, asar_ver) = inspect_asar(&target_asar).unwrap_or((false, "unknown".into()));
+            let cur_ver = read_exe_file_version(&install_dir.join("pcsuite.exe")).unwrap_or(asar_ver);
+            let saved_ver = read_backup_meta_version(&bak_dir).unwrap_or_default();
+            let need_refresh_backup = !bak_orig.exists()
+                || (!is_already_patched && cur_ver != "unknown" && saved_ver != cur_ver);
+
+            if need_refresh_backup {
                 if let Err(e) = fs::copy(&target_asar, &bak_orig) {
                     log_async(weak, store, format!("[Lỗi] Không thể tạo bản sao lưu gốc: {e}"));
                     return;
                 }
-                log_async(weak, store, "[OK] Đã tạo _backup\\app.asar");
+                if cur_ver != "unknown" {
+                    write_backup_meta_version(&bak_dir, &cur_ver);
+                    log_async(weak, store, format!("[OK] Đã sao lưu _backup\\app.asar (v{cur_ver})"));
+                } else {
+                    log_async(weak, store, "[OK] Đã tạo _backup\\app.asar");
+                }
             } else {
-                log_async(weak, store, "Giữ nguyên _backup\\app.asar");
+                if saved_ver.is_empty() && cur_ver != "unknown" {
+                    write_backup_meta_version(&bak_dir, &cur_ver);
+                }
+                log_async(weak, store, format!("Giữ nguyên _backup\\app.asar (v{cur_ver})"));
             }
-            let _ = fs::copy(&target_asar, bak_auto_dir.join("app.asar"));
 
             log_async(weak, store, "[3/5] Đang chạy patch_engine.js...");
             let script = core_dir.join("patch_engine.js");
-            match make_node_cmd(install_dir, &script, &[install_dir.to_string_lossy().to_string()]) {
-                Ok(cmd) => match stream_command(cmd, weak, store, None) {
+            let tmp_asar = install_dir.join("resources").join("app.asar.tmp");
+            let args = vec![
+                install_dir.to_string_lossy().to_string(),
+                tmp_asar.to_string_lossy().to_string(),
+            ];
+            match make_node_cmd(install_dir, &script, &args) {
+                Ok(cmd) => match stream_command(cmd, weak, store, None, false) {
                     Ok(0) => {}
                     Ok(rc) => {
+                        let _ = fs::remove_file(&tmp_asar);
                         log_async(weak, store, format!("[Lỗi] patch_engine.js thoát với mã {rc}."));
                         return;
                     }
                     Err(e) => {
+                        let _ = fs::remove_file(&tmp_asar);
                         log_async(weak, store, format!("[Lỗi] {e}"));
                         return;
                     }
@@ -550,13 +893,12 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 }
             }
 
-            log_async(weak, store, "[4/5] Đang ghi đè app.asar và dọn cache...");
-            let tmp_asar = core_dir.join("app.asar.tmp");
-            if let Err(e) = fs::copy(&tmp_asar, &target_asar) {
-                log_async(weak, store, format!("[Lỗi] Không thể ghi đè app.asar: {e}"));
+            log_async(weak, store, "[4/5] Đang thay thế nguyên tử app.asar và dọn cache...");
+            if let Err(e) = fs::rename(&tmp_asar, &target_asar) {
+                let _ = fs::remove_file(&tmp_asar);
+                log_async(weak, store, format!("[Lỗi] Không thể thay thế app.asar: {e}"));
                 return;
             }
-            let _ = fs::remove_file(&tmp_asar);
             clear_ui_cache(weak, store);
 
             log_async(weak, store, "[5/5] Đang khởi chạy lại vivo PC Suite...");
@@ -565,10 +907,26 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
         }
 
         "KHOI_PHUC" => {
-            let bak_orig = install_dir.join("_backup").join("app.asar");
+            let bak_dir = install_dir.join("_backup");
+            let bak_orig = bak_dir.join("app.asar");
             if !bak_orig.exists() {
                 log_async(weak, store, "[Lỗi] Không tìm thấy _backup\\app.asar để khôi phục.");
                 return;
+            }
+            if let (Some(bak_ver), Some(exe_ver)) = (
+                read_backup_meta_version(&bak_dir),
+                read_exe_file_version(&install_dir.join("pcsuite.exe")),
+            ) {
+                if !bak_ver.is_empty() && bak_ver != "unknown" && bak_ver != exe_ver {
+                    log_async(
+                        weak,
+                        store,
+                        format!(
+                            "[Lỗi] Bản sao lưu (v{bak_ver}) khác phiên bản PC Suite hiện tại (v{exe_ver}). Đã chặn khôi phục để tránh lỗi lệch phiên bản!"
+                        ),
+                    );
+                    return;
+                }
             }
             log_async(weak, store, "[1/3] Đang tắt tiến trình vivo PC Suite...");
             stop_pcsuite_processes(install_dir);
@@ -598,9 +956,11 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
         "QUET_CHUOI" => {
             log_async(weak, store, "[Quét] Đang chạy audit_engine.js (quét đa tầng)...");
             let script = core_dir.join("audit_engine.js");
+            let exe_ver = read_exe_file_version(&install_dir.join("pcsuite.exe")).unwrap_or_else(|| "unknown".into());
             let args = vec![
                 install_dir.to_string_lossy().to_string(),
                 work_dir.to_string_lossy().to_string(),
+                exe_ver,
             ];
             let mut cmd = match make_node_cmd(install_dir, &script, &args) {
                 Ok(c) => c,
@@ -610,7 +970,7 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 }
             };
             cmd.current_dir(work_dir);
-            match stream_command(cmd, weak, store, None) {
+            match stream_command(cmd, weak, store, None, false) {
                 Ok(0) => log_async(weak, store, "[HOÀN TẤT] Đã quét xong chuỗi sót."),
                 Ok(rc) => log_async(weak, store, format!("[Cảnh báo] audit_engine.js kết thúc với mã {rc}.")),
                 Err(e) => log_async(weak, store, format!("[Lỗi] {e}")),
@@ -646,34 +1006,32 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
         }
 
         "TASK_AUTO" => {
-            let exists = hidden_cmd("schtasks")
-                .args(["/Query", "/TN", "VivoPCSuite_AutoPatchVi"])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            let exists = is_task_registered();
             if exists {
                 let mut c = hidden_cmd("schtasks");
                 c.args(["/Delete", "/TN", "VivoPCSuite_AutoPatchVi", "/F"]);
-                let _ = stream_command(c, weak, store, None);
+                let _ = stream_command(c, weak, store, None, false);
                 log_async(weak, store, "[HOÀN TẤT] Đã gỡ tác vụ tự động vá khi mở máy.");
             } else {
                 let task_ps = core_dir.join("task_check.ps1");
                 let tr = format!(
-                    "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"",
-                    task_ps.display()
+                    "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" -InstallDir \"{}\"",
+                    task_ps.display(),
+                    install_dir.display()
                 );
                 let mut c = hidden_cmd("schtasks");
                 c.args([
                     "/Create", "/TN", "VivoPCSuite_AutoPatchVi",
                     "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F",
                 ]);
-                let _ = stream_command(c, weak, store, None);
+                let _ = stream_command(c, weak, store, None, false);
                 log_async(weak, store, "[HOÀN TẤT] Đã đăng ký tác vụ tự kiểm tra khi mở máy.");
             }
         }
 
         "TAI_BAN_MOI" => {
             log_async(weak, store, "[Tải về] Đang kiểm tra & tải bản mới nhất từ máy chủ vivo...");
+            set_download_progress_async(weak, 0);
             let ps_script = core_dir.join("download_latest.ps1");
             let mut c = hidden_cmd("powershell");
             c.args([
@@ -681,8 +1039,9 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 "-File", &ps_script.to_string_lossy(),
                 "-OutDir", &work_dir.to_string_lossy(),
             ]);
-            match stream_command(c, weak, store, Some("N\r\n")) {
+            match stream_command(c, weak, store, Some("N\r\n"), true) {
                 Ok(0) => {
+                    set_download_progress_async(weak, -1);
                     log_async(weak, store, "[HOÀN TẤT] Đã kiểm tra/tải xong bộ cài mới nhất.");
                     // find newest verified vivo_pcsuite_v*_setup.exe in work_dir and prompt user in-app
                     if let Ok(entries) = fs::read_dir(work_dir) {
@@ -707,8 +1066,14 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                         }
                     }
                 }
-                Ok(rc) => log_async(weak, store, format!("[Lỗi] download_latest.ps1 thoát với mã {rc}.")),
-                Err(e) => log_async(weak, store, format!("[Lỗi] {e}")),
+                Ok(rc) => {
+                    set_download_progress_async(weak, -1);
+                    log_async(weak, store, format!("[Lỗi] download_latest.ps1 thoát với mã {rc}."));
+                }
+                Err(e) => {
+                    set_download_progress_async(weak, -1);
+                    log_async(weak, store, format!("[Lỗi] {e}"));
+                }
             }
         }
 
@@ -720,16 +1085,313 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", &ps_script.to_string_lossy(),
             ]);
-            match stream_command(c, weak, store, None) {
+            match stream_command(c, weak, store, None, false) {
                 Ok(0) => log_async(weak, store, "[HOÀN TẤT] Đã gỡ sạch vivo PC Suite."),
                 Ok(rc) => log_async(weak, store, format!("[Cảnh báo] clean_all_vivo.ps1 thoát với mã {rc}.")),
                 Err(e) => log_async(weak, store, format!("[Lỗi] {e}")),
             }
         }
 
+        "CHECK_TOOLKIT_UPDATE" => {
+            log_async(weak, store, "[Check] Đang kiểm tra bản cập nhật mới của VivoPCSuiteToolkit trên GitHub...");
+            let out = hidden_cmd("curl.exe")
+                .args([
+                    "-sL", "--max-time", "12",
+                    "-H", "User-Agent: VivoPCSuiteToolkit",
+                    "https://api.github.com/repos/CheemsGalaxy/vivo-pcsuite-vi/releases/latest",
+                ])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let body = String::from_utf8_lossy(&o.stdout);
+                    if let Some(tag) = extract_json_string(&body, "\"tag_name\"") {
+                        let latest_clean = tag.trim_start_matches('v');
+                        let current_tag = format!("v{APP_VERSION}");
+                        let w_upd = weak.clone();
+                        if latest_clean == APP_VERSION {
+                            log_async(weak, store, format!("[OK] Bạn đang dùng bản Toolkit mới nhất ({current_tag})."));
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w_upd.upgrade() {
+                                    ui.set_toolkit_update_text(format!("Đang dùng bản mới nhất ({current_tag})").into());
+                                }
+                            });
+                        } else {
+                            log_async(weak, store, format!("[OK] Có bản Toolkit mới: {tag} (hiện tại {current_tag})."));
+                            let tag_clone = tag.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w_upd.upgrade() {
+                                    ui.set_toolkit_update_text(format!("Có bản mới: {tag_clone} — bấm GitHub Releases để tải").into());
+                                }
+                            });
+                        }
+                    } else {
+                        log_async(weak, store, "[WARN] Không đọc được phiên bản từ GitHub API.");
+                    }
+                }
+                Ok(_) => log_async(weak, store, "[WARN] Không thể kết nối GitHub để kiểm tra cập nhật."),
+                Err(e) => log_async(weak, store, format!("[Lỗi] Không chạy được curl.exe: {e}")),
+            }
+        }
+
         other => {
             log_async(weak, store, format!("[Lỗi] Tác vụ không xác định: {other}"));
         }
+    }
+}
+
+fn read_json_string_token(chars: &[char], idx: &mut usize) -> Option<String> {
+    if *idx >= chars.len() || chars[*idx] != '"' {
+        return None;
+    }
+    *idx += 1;
+    let mut out = String::new();
+    while *idx < chars.len() {
+        let ch = chars[*idx];
+        *idx += 1;
+        if ch == '"' {
+            return Some(out);
+        }
+        if ch == '\\' && *idx < chars.len() {
+            let esc = chars[*idx];
+            *idx += 1;
+            match esc {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' if *idx + 4 <= chars.len() => {
+                    let hex: String = chars[*idx..*idx + 4].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(c) = char::from_u32(code) {
+                            out.push(c);
+                        }
+                    }
+                    *idx += 4;
+                }
+                other => out.push(other),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn parse_flat_json_pairs(src: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut idx = 0;
+    let mut pairs = Vec::new();
+    while idx < chars.len() {
+        while idx < chars.len() && chars[idx] != '"' {
+            idx += 1;
+        }
+        let Some(k) = read_json_string_token(&chars, &mut idx) else { break };
+        while idx < chars.len() && chars[idx] != ':' {
+            idx += 1;
+        }
+        if idx >= chars.len() {
+            break;
+        }
+        idx += 1;
+        while idx < chars.len() && chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        if let Some(v) = read_json_string_token(&chars, &mut idx) {
+            pairs.push((k, v));
+        }
+    }
+    pairs
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn serialize_flat_json_map(map: &BTreeMap<String, String>) -> String {
+    if map.is_empty() {
+        return "{\n}\n".into();
+    }
+    let mut out = String::from("{\n");
+    let len = map.len();
+    for (i, (k, v)) in map.iter().enumerate() {
+        out.push_str("  \"");
+        out.push_str(&escape_json_str(k));
+        out.push_str("\": \"");
+        out.push_str(&escape_json_str(v));
+        out.push('"');
+        if i + 1 < len {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("}\n");
+    out
+}
+
+struct DictManager {
+    base_entries: Vec<(String, String)>,
+    base_map: HashMap<String, String>,
+    user_overrides: BTreeMap<String, String>,
+    query: String,
+    only_custom: bool,
+    page: usize,
+}
+
+impl DictManager {
+    fn load(work_dir: &Path) -> Self {
+        let mut order: Vec<String> = Vec::new();
+        let mut base_map: HashMap<String, String> = HashMap::new();
+
+        for name in ["dictionary_vi.json", "custom_vi.json"] {
+            if let Some((_, bytes)) = EMBED_CORE_FILES.iter().find(|(n, _)| *n == name) {
+                let text = String::from_utf8_lossy(bytes);
+                for (k, v) in parse_flat_json_pairs(&text) {
+                    if !base_map.contains_key(&k) {
+                        order.push(k.clone());
+                    }
+                    base_map.insert(k, v);
+                }
+            }
+        }
+
+        let base_entries: Vec<(String, String)> = order
+            .into_iter()
+            .filter_map(|k| base_map.get(&k).map(|v| (k, v.clone())))
+            .collect();
+
+        let mut user_overrides = BTreeMap::new();
+        let core_user = app_data_root(work_dir).join("core").join("user_custom_vi.json");
+        let ext_user = work_dir.join("user_custom_vi.json");
+        let load_path = if ext_user.exists() { ext_user } else { core_user };
+        if let Ok(text) = fs::read_to_string(&load_path) {
+            for (k, v) in parse_flat_json_pairs(&text) {
+                user_overrides.insert(k, v);
+            }
+        }
+
+        Self {
+            base_entries,
+            base_map,
+            user_overrides,
+            query: String::new(),
+            only_custom: false,
+            page: 0,
+        }
+    }
+
+    fn save_user_overrides(&self, work_dir: &Path) -> Result<(), String> {
+        let json = serialize_flat_json_map(&self.user_overrides);
+        let core_dir = app_data_root(work_dir).join("core");
+        fs::create_dir_all(&core_dir).map_err(|e| format!("Không tạo được thư mục core: {e}"))?;
+        let core_file = core_dir.join("user_custom_vi.json");
+        fs::write(&core_file, &json).map_err(|e| format!("Không lưu được user_custom_vi.json: {e}"))?;
+        let ext_file = work_dir.join("user_custom_vi.json");
+        if ext_file.exists() {
+            let _ = fs::write(&ext_file, &json);
+        }
+        Ok(())
+    }
+
+    fn upsert_override(&mut self, zh: String, vi: String, work_dir: &Path) -> Result<(), String> {
+        let zh = zh.trim().to_string();
+        if zh.is_empty() {
+            return Err("Chuỗi gốc tiếng Trung không được để trống.".into());
+        }
+        if let Some(def) = self.base_map.get(&zh) {
+            if def == &vi {
+                self.user_overrides.remove(&zh);
+            } else {
+                self.user_overrides.insert(zh, vi);
+            }
+        } else {
+            self.user_overrides.insert(zh, vi);
+        }
+        self.save_user_overrides(work_dir)
+    }
+
+    fn reset_override(&mut self, zh: &str, work_dir: &Path) -> Result<(), String> {
+        self.user_overrides.remove(zh);
+        self.save_user_overrides(work_dir)
+    }
+
+    fn refresh_ui(&mut self, ui: &AppWindow, model: &Rc<VecModel<DictRow>>) {
+        let q = self.query.trim().to_lowercase();
+        let mut matched: Vec<DictRow> = Vec::new();
+
+        // show user-added entries not present in base dictionary first
+        for (zh, vi) in &self.user_overrides {
+            if self.base_map.contains_key(zh) {
+                continue;
+            }
+            if !q.is_empty() && !zh.to_lowercase().contains(&q) && !vi.to_lowercase().contains(&q) {
+                continue;
+            }
+            matched.push(DictRow {
+                zh: zh.clone().into(),
+                vi: vi.clone().into(),
+                default_vi: "(Tự thêm mới)".into(),
+                is_custom: true,
+            });
+        }
+
+        for (zh, def_vi) in &self.base_entries {
+            let custom_val = self.user_overrides.get(zh);
+            let is_custom = custom_val.is_some();
+            if self.only_custom && !is_custom {
+                continue;
+            }
+            let cur_vi = custom_val.unwrap_or(def_vi);
+            if !q.is_empty()
+                && !zh.to_lowercase().contains(&q)
+                && !cur_vi.to_lowercase().contains(&q)
+                && !def_vi.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            matched.push(DictRow {
+                zh: zh.clone().into(),
+                vi: cur_vi.clone().into(),
+                default_vi: def_vi.clone().into(),
+                is_custom,
+            });
+        }
+
+        let total_filtered = matched.len();
+        let total_pages = total_filtered.div_ceil(DICT_PAGE_SIZE).max(1);
+        if self.page >= total_pages {
+            self.page = total_pages - 1;
+        }
+        let start = self.page * DICT_PAGE_SIZE;
+        let end = (start + DICT_PAGE_SIZE).min(total_filtered);
+        let page_rows = if start < end {
+            matched[start..end].to_vec()
+        } else {
+            Vec::new()
+        };
+
+        model.set_vec(page_rows);
+        ui.set_dict_total_count((self.base_entries.len() + self.user_overrides.keys().filter(|k| !self.base_map.contains_key(*k)).count()) as i32);
+        ui.set_dict_custom_count(self.user_overrides.len() as i32);
+        ui.set_dict_filtered_count(total_filtered as i32);
+        ui.set_dict_page_text(format!("Trang {} / {}", self.page + 1, total_pages).into());
+        ui.set_dict_can_prev(self.page > 0);
+        ui.set_dict_can_next(self.page + 1 < total_pages);
     }
 }
 
@@ -744,7 +1406,9 @@ fn spawn_task(
         return;
     }
     ui.set_is_busy(true);
-    let install_dir = PathBuf::from(ui.get_install_dir().to_string());
+    let install_dir_str = ui.get_install_dir().to_string();
+    save_install_dir_config(&work_dir, &install_dir_str);
+    let install_dir = PathBuf::from(install_dir_str);
     let weak = ui.as_weak();
     store.push_ui(ui, log_model, &format!("[Run] Đang thực thi {action} trực tiếp trong app..."));
 
@@ -755,6 +1419,7 @@ fn spawn_task(
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak_done.upgrade() {
                 ui.set_is_busy(false);
+                ui.set_download_progress(-1);
                 refresh_ui_status(&ui);
             }
         });
@@ -766,11 +1431,16 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let log_model = Rc::new(VecModel::<LogEntry>::default());
     let log_store = LogStore::new();
+    let dict_model = Rc::new(VecModel::<DictRow>::default());
+    let dict_mgr = Rc::new(RefCell::new(DictManager::load(&work_dir)));
 
+    ui.set_install_dir(resolve_initial_install_dir(&work_dir).into());
     ui.set_scripts(build_script_rows());
     ui.set_log_entries(ModelRc::from(log_model.clone()));
+    ui.set_dict_rows(ModelRc::from(dict_model.clone()));
     ui.set_toolkit_dir(work_dir.to_string_lossy().to_string().into());
     refresh_ui_status(&ui);
+    dict_mgr.borrow_mut().refresh_ui(&ui, &dict_model);
 
     match prepare_core_dir(&work_dir) {
         Ok(_) => log_store.push_ui(&ui, &log_model, "[SYS] Sẵn sàng."),
@@ -888,8 +1558,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui_handle = ui.as_weak();
     let lm = log_model.clone();
     let ls = log_store.clone();
+    let wd = work_dir.clone();
     ui.on_refresh_status(move || {
         if let Some(ui) = ui_handle.upgrade() {
+            save_install_dir_config(&wd, &ui.get_install_dir().to_string());
             refresh_ui_status(&ui);
             ls.push_ui(&ui, &lm, "[Check] Đã cập nhật trạng thái hệ thống.");
         }
@@ -904,12 +1576,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let target = match kind.as_str() {
                 "toolkit" => wd.to_string_lossy().to_string(),
                 "custom_vi" => {
-                    let ext = wd.join("custom_vi.json");
+                    let ext = wd.join("user_custom_vi.json");
                     if ext.exists() {
                         ext.to_string_lossy().to_string()
                     } else {
                         prepare_core_dir(&wd)
-                            .map(|d| d.join("custom_vi.json").to_string_lossy().to_string())
+                            .map(|d| d.join("user_custom_vi.json").to_string_lossy().to_string())
                             .unwrap_or_else(|_| ext.to_string_lossy().to_string())
                     }
                 }
@@ -933,6 +1605,101 @@ fn main() -> Result<(), slint::PlatformError> {
             let u = url.to_string();
             ls.push_ui(&ui, &lm, &format!("[Link] {u}"));
             let _ = hidden_cmd("rundll32").args(["url.dll,FileProtocolHandler", &u]).spawn();
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    ui.on_dict_search_changed(move |q| {
+        if let Some(ui) = ui_handle.upgrade() {
+            let mut mgr = dm.borrow_mut();
+            mgr.query = q.to_string();
+            mgr.page = 0;
+            mgr.refresh_ui(&ui, &dmodel);
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    ui.on_dict_toggle_filter(move |only_custom| {
+        if let Some(ui) = ui_handle.upgrade() {
+            let mut mgr = dm.borrow_mut();
+            mgr.only_custom = only_custom;
+            mgr.page = 0;
+            mgr.refresh_ui(&ui, &dmodel);
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    ui.on_dict_prev_page(move || {
+        if let Some(ui) = ui_handle.upgrade() {
+            let mut mgr = dm.borrow_mut();
+            if mgr.page > 0 {
+                mgr.page -= 1;
+                mgr.refresh_ui(&ui, &dmodel);
+            }
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    ui.on_dict_next_page(move || {
+        if let Some(ui) = ui_handle.upgrade() {
+            let mut mgr = dm.borrow_mut();
+            mgr.page += 1;
+            mgr.refresh_ui(&ui, &dmodel);
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    let lm = log_model.clone();
+    let ls = log_store.clone();
+    let wd = work_dir.clone();
+    ui.on_dict_save_entry(move |zh, vi| {
+        if let Some(ui) = ui_handle.upgrade() {
+            let zh_s = zh.to_string();
+            let vi_s = vi.to_string();
+            let mut mgr = dm.borrow_mut();
+            match mgr.upsert_override(zh_s.clone(), vi_s.clone(), &wd) {
+                Ok(()) => {
+                    mgr.refresh_ui(&ui, &dmodel);
+                    ls.push_ui(&ui, &lm, &format!("[OK] Đã lưu từ điển: \"{zh_s}\" -> \"{vi_s}\" (bấm 'Áp dụng (Việt Hóa)' để áp lên app)"));
+                    flash_feedback(ui.as_weak(), "Đã lưu từ điển cá nhân");
+                }
+                Err(e) => {
+                    ls.push_ui(&ui, &lm, &format!("[Lỗi] {e}"));
+                }
+            }
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let dm = dict_mgr.clone();
+    let dmodel = dict_model.clone();
+    let lm = log_model.clone();
+    let ls = log_store.clone();
+    let wd = work_dir.clone();
+    ui.on_dict_reset_entry(move |zh| {
+        if let Some(ui) = ui_handle.upgrade() {
+            let zh_s = zh.to_string();
+            let mut mgr = dm.borrow_mut();
+            match mgr.reset_override(&zh_s, &wd) {
+                Ok(()) => {
+                    mgr.refresh_ui(&ui, &dmodel);
+                    ls.push_ui(&ui, &lm, &format!("[OK] Đã khôi phục bản dịch mặc định cho \"{zh_s}\""));
+                    flash_feedback(ui.as_weak(), "Đã khôi phục mặc định");
+                }
+                Err(e) => {
+                    ls.push_ui(&ui, &lm, &format!("[Lỗi] {e}"));
+                }
+            }
         }
     });
 

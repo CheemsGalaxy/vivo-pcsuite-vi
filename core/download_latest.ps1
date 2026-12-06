@@ -99,7 +99,7 @@ Write-Host ("    - Dung luong: {0:N2} MB" -f ($fi.Length / 1MB))
 Write-Host "    - SHA-512   : KHOP 100%"
 Write-Host "    - Chu ky so : $($sig.Status) ($($sig.SignerCertificate.Subject))"
 Write-Host ""
-Write-Host 'Luu y: Sau khi cai dat xong ban moi, hay chay lai 1_VietHoa_PCSuite.bat de Viet hoa.' -ForegroundColor Yellow
+Write-Host 'Luu y: Sau khi cai dat xong ban moi, hay bam "Viet hoa" trong VivoPCSuiteToolkit de ap dung lai.' -ForegroundColor Yellow
 Write-Host ""
 
 $run = Read-Host 'Ban co muon chay trinh cai dat ngay bay gio khong? (Y/N)'
