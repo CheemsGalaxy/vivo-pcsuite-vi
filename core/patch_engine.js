@@ -5,7 +5,8 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 
 const args = process.argv.slice(2);
-const installDir = args[0] || 'C:\\Program Files (x86)\\pcsuite';
+const defaultInstallDir = path.join(process.env['ProgramFiles(x86)'] || process.env.ProgramFiles || process.env['ProgramFiles(Arm)'] || 'C:\\Program Files (x86)', 'pcsuite');
+const installDir = args[0] || defaultInstallDir;
 const coreDir = __dirname;
 const origAsarPath = path.join(installDir, 'resources', 'app.asar');
 // default temp output inside resources dir so final swap is an atomic rename
@@ -1648,6 +1649,6 @@ function patchQtBinaryInPlace(relPath) {
   console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi)`);
 }
 
-for (const rel of ['vivoScreen\\vivoScreen.exe', 'vivoScreen\\PCMode.exe', 'vivoCamera\\vCamera_core.dll']) {
+for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
   try { patchQtBinaryInPlace(rel); } catch (e) { console.warn(`[WARN] Bo qua ${rel}: ${e.message}`); }
 }

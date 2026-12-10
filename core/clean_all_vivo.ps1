@@ -5,6 +5,11 @@
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host '[WARN] Khong co quyen Administrator; mot so thu muc he thong hoac HKLM co the bi tu choi quyen.' -ForegroundColor Yellow
+}
+
 $removedCount = 0
 $lockedItems = New-Object System.Collections.Generic.List[string]
 
@@ -103,6 +108,7 @@ foreach ($root in $uninstallRoots) {
 $defaultDirs = @(
     "${env:ProgramFiles(x86)}\pcsuite",
     "$env:ProgramFiles\pcsuite",
+    "${env:ProgramFiles(Arm)}\pcsuite",
     "${env:ProgramFiles(x86)}\vivo Office Suite",
     "$env:ProgramFiles\vivo Office Suite",
     "${env:ProgramFiles(x86)}\vivo Office Kit",

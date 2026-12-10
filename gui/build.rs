@@ -1,9 +1,12 @@
 fn main() {
+    println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-changed=assets/app.ico");
+
     slint_build::compile("ui/app.slint").unwrap();
 
     #[cfg(windows)]
     {
-        let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.1.0".into());
+        let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.1.2".into());
         let file_ver = format!("{pkg_ver}.0");
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app.ico");
@@ -13,17 +16,7 @@ fn main() {
         res.set("ProductVersion", &pkg_ver);
         res.set("CompanyName", "CheemsGalaxy");
         res.set("LegalCopyright", "Copyright (c) 2026 CheemsGalaxy (MIT)");
-        res.set_manifest(
-            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-</assembly>"#,
-        );
+        res.set_manifest_file("app.manifest");
         res.compile().unwrap();
     }
 }

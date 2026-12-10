@@ -24,7 +24,16 @@ function Resolve-VivoInstallDir([string]$Hint) {
             }
         }
     }
-    return 'C:\Program Files (x86)\pcsuite'
+    $candidates = @()
+    foreach ($rootEnv in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, ${env:ProgramFiles(Arm)})) {
+        if ($rootEnv) { $candidates += (Join-Path $rootEnv 'pcsuite') }
+    }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\pcsuite') }
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path (Join-Path $c 'resources\app.asar'))) { return $c }
+    }
+    if ($candidates.Count -gt 0) { return $candidates[0] }
+    return (Join-Path 'C:\Program Files (x86)' 'pcsuite')
 }
 
 function Get-NormalizedExeVersion([string]$Exe) {

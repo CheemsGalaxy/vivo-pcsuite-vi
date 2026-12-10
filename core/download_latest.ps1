@@ -4,6 +4,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 $manifestUrl = 'https://pcsuite-api.vivo.com/version/upgrade/detail/windows/latest.yml'
 
@@ -68,9 +70,17 @@ Write-Host "[*] Dang tai xuong: $outFile" -ForegroundColor Yellow
 $tmpFile = "$outFile.downloading"
 if (Test-Path $tmpFile) { Remove-Item $tmpFile -Force }
 
-curl.exe -L --retry 3 --retry-delay 2 --progress-bar -A $ua -o $tmpFile $apiUrl
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpFile)) {
-    throw "Tai xuong that bai (curl exit code: $LASTEXITCODE)"
+if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+    curl.exe -L --retry 3 --retry-delay 2 --progress-bar -A $ua -o $tmpFile $apiUrl
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpFile)) {
+        throw "Tai xuong that bai (curl exit code: $LASTEXITCODE)"
+    }
+} else {
+    Write-Host '[INFO] Khong tim thay curl.exe, dung Invoke-WebRequest du phong...'
+    Invoke-WebRequest -Uri $apiUrl -OutFile $tmpFile -UserAgent $ua -UseBasicParsing
+    if (-not (Test-Path $tmpFile)) {
+        throw 'Tai xuong that bai qua Invoke-WebRequest'
+    }
 }
 
 Write-Host '[*] Dang kiem tra toan ven SHA-512 va chu ky so...'

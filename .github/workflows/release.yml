@@ -24,8 +24,24 @@ jobs:
         with:
           workspaces: gui -> target
 
+      - name: Run unit tests
+        run: cargo test --manifest-path gui/Cargo.toml
+
       - name: Build release binary
         run: cargo build --manifest-path gui/Cargo.toml --release
+
+      - name: Verify static CRT & manifest
+        shell: pwsh
+        run: |
+          $exe = "gui/target/release/vivo-pcsuite-toolkit.exe"
+          $raw = [System.IO.File]::ReadAllText($exe, [System.Text.Encoding]::GetEncoding("ISO-8859-1"))
+          if ($raw -match "VCRUNTIME140\.dll|MSVCP140\.dll") {
+            throw "Unexpected dynamic VC++ runtime DLL dependency detected in $exe"
+          }
+          if ($raw -notmatch "PerMonitorV2" -or $raw -notmatch "longPathAware" -or $raw -notmatch "asInvoker") {
+            throw "Embedded Windows manifest checks failed in $exe"
+          }
+          Write-Host "[OK] Static CRT and embedded Windows manifest verified."
 
       - name: Prepare release artifacts
         shell: pwsh

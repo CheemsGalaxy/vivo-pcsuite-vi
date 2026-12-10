@@ -136,7 +136,7 @@ component ActionBtn inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.1";
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.2";
     icon: @image-url("icons/app.png");
     preferred-width: 980px;
     preferred-height: 620px;
@@ -151,7 +151,7 @@ export component AppWindow inherits Window {
     in-out property <int> log-count: 0;
     in-out property <bool> log-expanded: false;
     in-out property <string> log-feedback: "";
-    in-out property <string> install-dir: "C:\\Program Files (x86)\\pcsuite";
+    in-out property <string> install-dir: "";
     in property <string> device-status: "Đang kiểm tra...";
     in property <bool> device-connected: false;
     in property <string> pcsuite-version-text: "—";
@@ -164,12 +164,14 @@ export component AppWindow inherits Window {
     in property <string> app-installed-text: "Đang kiểm tra...";
     in property <string> backup-status-text: "Đang kiểm tra...";
     in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
+    in property <bool> is-admin: false;
     in property <string> toolkit-dir: "";
-    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.1";
+    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.2";
     in-out property <int> download-progress: -1;
     in-out property <bool> is-busy: false;
     in-out property <bool> confirm-clean-visible: false;
     in-out property <string> installer-ready-path: "";
+    in-out property <string> elevation-prompt-action: "";
 
     // Dictionary editor state
     in property <[DictRow]> dict-rows: [];
@@ -196,6 +198,7 @@ export component AppWindow inherits Window {
     callback copy-log();
     callback export-log();
     callback refresh-status();
+    callback relaunch-admin();
     callback open-folder(string);
     callback open-url(string);
     callback dict-search-changed(string);
@@ -301,7 +304,7 @@ export component AppWindow inherits Window {
                     padding-top: 8px;
 
                     Text {
-                        text: "Toolkit v1.1.1 • Rust/Slint";
+                        text: "Toolkit v1.1.2 • Rust/Slint";
                         color: #9ca3af;
                         font-size: 12px;
                     }
@@ -555,7 +558,7 @@ export component AppWindow inherits Window {
                             }
                             HorizontalLayout {
                                 Text { text: "Chế độ chạy:"; color: #9ca3af; font-size: 12.5px; width: 160px; }
-                                Text { text: runtime-mode-text; color: #4ade80; font-size: 12.5px; font-weight: 600; }
+                                Text { text: runtime-mode-text; color: is-admin ? #4ade80 : #38bdf8; font-size: 12.5px; font-weight: 600; }
                             }
                         }
                     }
@@ -578,6 +581,12 @@ export component AppWindow inherits Window {
                             icon: @image-url("icons/play.svg");
                             enabled: !is-busy;
                             clicked => { root.run-script("VIET_HOA"); }
+                        }
+                        if !is-admin : ActionBtn {
+                            label: "Mở lại quyền Admin";
+                            style_kind: 0;
+                            enabled: !is-busy;
+                            clicked => { root.relaunch-admin(); }
                         }
                     }
                 }
@@ -953,7 +962,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
 
-                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.1"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.2"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
                         Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
                         Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
 
@@ -1419,6 +1428,62 @@ export component AppWindow inherits Window {
                                 root.dict-save-entry(root.dict-edit-zh, root.dict-edit-vi);
                                 root.dict-modal-visible = false;
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-app prompt when a privileged action runs under asInvoker standard-user mode
+    if elevation-prompt-action != "" : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 460px;
+            height: 190px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #1c1f26;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #f59e0b88;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                Text {
+                    text: "Cần quyền Administrator";
+                    color: #fbbf24;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Tác vụ (" + elevation-prompt-action + ") cần ghi vào thư mục Program Files hoặc cài đặt hệ thống (Task Scheduler / Services). Bạn có muốn khởi chạy lại Toolkit với quyền Administrator không?";
+                    color: #cbd5e1;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    ActionBtn {
+                        label: "Để sau";
+                        style_kind: 0;
+                        clicked => { root.elevation-prompt-action = ""; }
+                    }
+                    ActionBtn {
+                        label: "Chạy quyền Administrator";
+                        style_kind: 1;
+                        clicked => {
+                            root.elevation-prompt-action = "";
+                            root.relaunch-admin();
                         }
                     }
                 }

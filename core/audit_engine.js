@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const arg = process.argv[2] || 'C:\\Program Files (x86)\\pcsuite';
+const defaultInstallDir = path.join(process.env['ProgramFiles(x86)'] || process.env.ProgramFiles || process.env['ProgramFiles(Arm)'] || 'C:\\Program Files (x86)', 'pcsuite');
+const arg = process.argv[2] || defaultInstallDir;
 const outDir = process.argv[3] || process.cwd();
 const exeVerHint = process.argv[4] || '';
 const installDir = arg.endsWith('.asar') || arg.endsWith('.tmp')
@@ -228,7 +229,7 @@ walk(hdr);
 fs.closeSync(fd);
 
 // 4. Check Qt mirror binaries status
-for (const rel of ['vivoScreen\\vivoScreen.exe', 'vivoScreen\\PCMode.exe', 'vivoCamera\\vCamera_core.dll']) {
+for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
   const full = path.join(installDir, rel);
   const bak = path.join(installDir, '_backup_mirror', path.basename(rel));
   if (!fs.existsSync(full)) continue;

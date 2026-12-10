@@ -51,6 +51,58 @@ extern "system" {
 
 #[cfg(windows)]
 #[repr(C)]
+struct TokenElevation {
+    token_is_elevated: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn CloseHandle(h_object: isize) -> i32;
+    fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const std::ffi::c_void;
+}
+
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(process_handle: isize, desired_access: u32, token_handle: *mut isize) -> i32;
+    fn GetTokenInformation(
+        token_handle: isize,
+        token_information_class: u32,
+        token_information: *mut std::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
+#[cfg(windows)]
+#[repr(C)]
 struct VsFixedFileInfo {
     dw_signature: u32,
     dw_struc_version: u32,
@@ -71,15 +123,113 @@ extern "system" {
     ) -> i32;
 }
 
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// prepend \\?\ for long Windows paths (>=248 UTF-16 units) so Win32 APIs stay compatible past MAX_PATH
+fn to_long_path_wide(path: &Path) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let unc_or_ext = units.len() >= 4
+            && units[0] == b'\\' as u16
+            && units[1] == b'\\' as u16
+            && units[2] == b'?' as u16
+            && units[3] == b'\\' as u16;
+        if units.len() >= 248 && !unc_or_ext {
+            if units.len() >= 2 && units[0] == b'\\' as u16 && units[1] == b'\\' as u16 {
+                let mut out: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+                out.extend_from_slice(&units[2..]);
+                out.push(0);
+                return out;
+            }
+            if units.len() >= 3 && units[1] == b':' as u16 && (units[2] == b'\\' as u16 || units[2] == b'/' as u16) {
+                let mut out: Vec<u16> = r"\\?\".encode_utf16().collect();
+                for &u in &units {
+                    out.push(if u == b'/' as u16 { b'\\' as u16 } else { u });
+                }
+                out.push(0);
+                return out;
+            }
+        }
+        let mut out = units;
+        out.push(0);
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        to_wide_null(&path.to_string_lossy())
+    }
+}
+
+fn shell_execute_wide(verb: &str, target: &str, params: Option<&str>) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        let op = to_wide_null(verb);
+        let file = to_wide_null(target);
+        let param_buf = params.map(to_wide_null);
+        let param_ptr = param_buf.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
+        ShellExecuteW(0, op.as_ptr(), file.as_ptr(), param_ptr, std::ptr::null(), 1) > 32
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (verb, target, params);
+        false
+    }
+}
+
+fn relaunch_as_admin() -> bool {
+    match std::env::current_exe() {
+        Ok(exe) => shell_execute_wide("runas", &exe.to_string_lossy(), None),
+        Err(_) => false,
+    }
+}
+
+// resolve true Windows build via ntdll!RtlGetVersion because GetVersionEx caps at 8.1 without compatibility checks
+fn get_windows_version_string() -> String {
+    let arch = std::env::consts::ARCH;
+    #[cfg(windows)]
+    unsafe {
+        let h_ntdll = GetModuleHandleW(to_wide_null("ntdll.dll").as_ptr());
+        if h_ntdll != 0 {
+            let proc = GetProcAddress(h_ntdll, b"RtlGetVersion\0".as_ptr());
+            if !proc.is_null() {
+                type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+                let func: RtlGetVersionFn = std::mem::transmute(proc);
+                let mut info = RtlOsVersionInfoW {
+                    dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+                    dw_major_version: 0,
+                    dw_minor_version: 0,
+                    dw_build_number: 0,
+                    dw_platform_id: 0,
+                    sz_csd_version: [0; 128],
+                };
+                if func(&mut info) == 0 {
+                    let os_name = if info.dw_major_version >= 10 && info.dw_build_number >= 22000 {
+                        "Windows 11".to_string()
+                    } else if info.dw_major_version == 10 {
+                        "Windows 10".to_string()
+                    } else {
+                        format!("Windows {}.{}", info.dw_major_version, info.dw_minor_version)
+                    };
+                    return format!("{os_name} (Build {}) [{arch}]", info.dw_build_number);
+                }
+            }
+        }
+    }
+    format!("Windows [{arch}]")
+}
+
 // read PE FileVersion of pcsuite.exe (e.g. 7.0.6) instead of internal Electron package.json version (1.3.22)
 fn read_exe_file_version(exe_path: &Path) -> Option<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         if !exe_path.exists() {
             return None;
         }
-        let wide: Vec<u16> = exe_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide = to_long_path_wide(exe_path);
         unsafe {
             let mut handle: u32 = 0;
             let size = GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle);
@@ -231,6 +381,7 @@ impl LogStore {
         let mut out = String::new();
         out.push_str("=== VIVO PCSUITE VIET HOA TOOLKIT - DIAGNOSTIC LOG ===\r\n");
         out.push_str(&format!("Version      : v{APP_VERSION} (Rust/Slint Standalone)\r\n"));
+        out.push_str(&format!("OS / Arch    : {}\r\n", get_windows_version_string()));
         out.push_str(&format!("Exported At  : {}\r\n", local_timestamp_compact()));
         out.push_str(&format!("Work Dir     : {}\r\n", ui.get_toolkit_dir()));
         out.push_str(&format!("Install Dir  : {}\r\n", ui.get_install_dir()));
@@ -250,23 +401,112 @@ impl LogStore {
     }
 }
 
-fn app_data_root(work_dir: &Path) -> PathBuf {
-    std::env::var("LOCALAPPDATA")
+// always route writable toolkit state to user appdata or temp so Program Files never gets written to
+fn app_data_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| work_dir.to_path_buf())
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        })
+        .unwrap_or_else(std::env::temp_dir)
         .join("VivoPCSuiteToolkit")
 }
 
-fn config_file_path(work_dir: &Path) -> PathBuf {
-    app_data_root(work_dir).join("config.txt")
+fn config_file_path() -> PathBuf {
+    app_data_root().join("config.txt")
 }
 
-fn save_install_dir_config(work_dir: &Path, install_dir: &str) {
-    let cfg = config_file_path(work_dir);
+fn save_install_dir_config(install_dir: &str) {
+    let cfg = config_file_path();
     if let Some(parent) = cfg.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::write(cfg, install_dir.trim());
+}
+
+fn normalize_win_path_str(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn is_protected_system_dir(path: &Path) -> bool {
+    let norm = normalize_win_path_str(path);
+    if norm.is_empty() {
+        return false;
+    }
+    let mut roots: Vec<String> = vec![
+        r"c:\program files".into(),
+        r"c:\program files (x86)".into(),
+        r"c:\windows".into(),
+        r"c:\programdata".into(),
+    ];
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramFiles(Arm)", "SystemRoot", "ProgramData"] {
+        if let Some(val) = std::env::var_os(var) {
+            let s = normalize_win_path_str(Path::new(&val));
+            if !s.is_empty() {
+                roots.push(s);
+            }
+        }
+    }
+    roots.iter().any(|r| norm == *r || norm.starts_with(&format!("{r}\\")))
+}
+
+fn probe_dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".write_probe_{}", std::process::id()));
+    match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_writable_output_dir(work_dir: &Path, sub: &str) -> PathBuf {
+    if !is_protected_system_dir(work_dir) && probe_dir_writable(work_dir) {
+        return work_dir.to_path_buf();
+    }
+    if sub == "downloads" {
+        if let Some(up) = std::env::var_os("USERPROFILE") {
+            let dl = PathBuf::from(up).join("Downloads");
+            if probe_dir_writable(&dl) {
+                return dl;
+            }
+        }
+    }
+    let fallback = app_data_root().join(sub);
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn default_pcsuite_install_dir() -> PathBuf {
+    let mut candidates = Vec::new();
+    for var in ["ProgramFiles(x86)", "ProgramFiles", "ProgramFiles(Arm)"] {
+        if let Some(base) = std::env::var_os(var) {
+            candidates.push(PathBuf::from(base).join("pcsuite"));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("Programs").join("pcsuite"));
+    }
+    for c in &candidates {
+        if c.join("resources").join("app.asar").exists() || c.join("pcsuite.exe").exists() {
+            return c.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("C:\\Program Files (x86)").join("pcsuite"))
 }
 
 fn detect_install_dir_from_registry() -> Option<PathBuf> {
@@ -304,8 +544,8 @@ fn detect_install_dir_from_registry() -> Option<PathBuf> {
     None
 }
 
-fn resolve_initial_install_dir(work_dir: &Path) -> String {
-    if let Ok(saved) = fs::read_to_string(config_file_path(work_dir)) {
+fn resolve_initial_install_dir() -> String {
+    if let Ok(saved) = fs::read_to_string(config_file_path()) {
         let trimmed = saved.trim();
         if !trimmed.is_empty() && Path::new(trimmed).exists() {
             return trimmed.to_string();
@@ -314,7 +554,7 @@ fn resolve_initial_install_dir(work_dir: &Path) -> String {
     if let Some(reg_dir) = detect_install_dir_from_registry() {
         return reg_dir.to_string_lossy().to_string();
     }
-    r"C:\Program Files (x86)\pcsuite".to_string()
+    default_pcsuite_install_dir().to_string_lossy().to_string()
 }
 
 // inspect ASAR header directly in Rust (<1ms) to check patch marker and package.json version
@@ -397,7 +637,7 @@ fn find_work_dir() -> PathBuf {
 
 // always sync built-in core files so toolkit updates ship fresh dictionaries; keep user edits in user_custom_vi.json
 fn prepare_core_dir(work_dir: &Path) -> Result<PathBuf, String> {
-    let base = app_data_root(work_dir).join("core");
+    let base = app_data_root().join("core");
     fs::create_dir_all(&base).map_err(|e| format!("Không tạo được thư mục core: {e}"))?;
 
     for (name, bytes) in EMBED_CORE_FILES {
@@ -432,11 +672,38 @@ fn is_pcsuite_running() -> bool {
 }
 
 fn is_elevated() -> bool {
-    hidden_cmd("net")
-        .arg("session")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    unsafe {
+        let mut token: isize = 0;
+        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+            return false;
+        }
+        let mut info = TokenElevation { token_is_elevated: 0 };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            20,
+            &mut info as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && info.token_is_elevated != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn action_requires_elevation(action: &str, install_dir: &Path) -> bool {
+    match action {
+        "TASK_AUTO" | "GO_SACH" => true,
+        "VIET_HOA" | "KHOI_PHUC" | "AUTO_UPDATE" => {
+            is_protected_system_dir(install_dir) || !probe_dir_writable(install_dir)
+        }
+        _ => false,
+    }
 }
 
 fn build_script_rows() -> ModelRc<ScriptRow> {
@@ -662,10 +929,12 @@ fn refresh_ui_status(ui: &AppWindow) {
         .into(),
     );
 
-    let admin_str = if is_elevated() {
+    let elevated = is_elevated();
+    ui.set_is_admin(elevated);
+    let admin_str = if elevated {
         "Độc lập (Admin • Embedded Core)"
     } else {
-        "Độc lập (Embedded Core • chưa có quyền Admin)"
+        "Độc lập (Chuẩn • Embedded Core)"
     };
     ui.set_runtime_mode_text(admin_str.into());
 }
@@ -762,14 +1031,20 @@ fn stop_pcsuite_processes(install_dir: &Path) {
         "Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{dir_str}', [System.StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue"
     );
     let _ = hidden_cmd("powershell")
-        .args(["-NoProfile", "-Command", &ps])
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
         .output();
     thread::sleep(Duration::from_secs(2));
 }
 
 fn clear_ui_cache(weak: &Weak<AppWindow>, store: &LogStore) {
-    let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let base = PathBuf::from(appdata).join("pcsuite");
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("pcsuite"))
+        .unwrap_or_default();
+    if base.as_os_str().is_empty() {
+        return;
+    }
     for name in ["Cache", "Code Cache", "GPUCache", "DawnCache"] {
         let p = base.join(name);
         if p.exists() {
@@ -781,11 +1056,16 @@ fn clear_ui_cache(weak: &Weak<AppWindow>, store: &LogStore) {
     }
 }
 
-// launch via explorer.exe so pcsuite runs non-elevated and keeps Windows Drag & Drop (UIPI)
+// launch via explorer.exe when elevated so pcsuite stays standard-user and keeps Windows Drag & Drop (UIPI)
 fn launch_pcsuite(install_dir: &Path) {
     let exe = install_dir.join("pcsuite.exe");
-    if exe.exists() {
+    if !exe.exists() {
+        return;
+    }
+    if is_elevated() {
         let _ = hidden_cmd("explorer.exe").arg(&exe).spawn();
+    } else {
+        let _ = Command::new(&exe).current_dir(install_dir).spawn();
     }
 }
 
@@ -938,9 +1218,9 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
             }
             let mirror_bak = install_dir.join("_backup_mirror");
             for (src_name, rel_dst) in [
-                ("vivoScreen.exe", "vivoScreen\\vivoScreen.exe"),
-                ("PCMode.exe", "vivoScreen\\PCMode.exe"),
-                ("vCamera_core.dll", "vivoCamera\\vCamera_core.dll"),
+                ("vivoScreen.exe", Path::new("vivoScreen").join("vivoScreen.exe")),
+                ("PCMode.exe", Path::new("vivoScreen").join("PCMode.exe")),
+                ("vCamera_core.dll", Path::new("vivoCamera").join("vCamera_core.dll")),
             ] {
                 let s = mirror_bak.join(src_name);
                 if s.exists() {
@@ -957,9 +1237,10 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
             log_async(weak, store, "[Quét] Đang chạy audit_engine.js (quét đa tầng)...");
             let script = core_dir.join("audit_engine.js");
             let exe_ver = read_exe_file_version(&install_dir.join("pcsuite.exe")).unwrap_or_else(|| "unknown".into());
+            let out_dir = resolve_writable_output_dir(work_dir, "output");
             let args = vec![
                 install_dir.to_string_lossy().to_string(),
-                work_dir.to_string_lossy().to_string(),
+                out_dir.to_string_lossy().to_string(),
                 exe_ver,
             ];
             let mut cmd = match make_node_cmd(install_dir, &script, &args) {
@@ -969,7 +1250,7 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                     return;
                 }
             };
-            cmd.current_dir(work_dir);
+            cmd.current_dir(&out_dir);
             match stream_command(cmd, weak, store, None, false) {
                 Ok(0) => log_async(weak, store, "[HOÀN TẤT] Đã quét xong chuỗi sót."),
                 Ok(rc) => log_async(weak, store, format!("[Cảnh báo] audit_engine.js kết thúc với mã {rc}.")),
@@ -1033,18 +1314,19 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
             log_async(weak, store, "[Tải về] Đang kiểm tra & tải bản mới nhất từ máy chủ vivo...");
             set_download_progress_async(weak, 0);
             let ps_script = core_dir.join("download_latest.ps1");
+            let out_dir = resolve_writable_output_dir(work_dir, "downloads");
             let mut c = hidden_cmd("powershell");
             c.args([
                 "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", &ps_script.to_string_lossy(),
-                "-OutDir", &work_dir.to_string_lossy(),
+                "-OutDir", &out_dir.to_string_lossy(),
             ]);
             match stream_command(c, weak, store, Some("N\r\n"), true) {
                 Ok(0) => {
                     set_download_progress_async(weak, -1);
                     log_async(weak, store, "[HOÀN TẤT] Đã kiểm tra/tải xong bộ cài mới nhất.");
-                    // find newest verified vivo_pcsuite_v*_setup.exe in work_dir and prompt user in-app
-                    if let Ok(entries) = fs::read_dir(work_dir) {
+                    // find newest verified vivo_pcsuite_v*_setup.exe in out_dir and prompt user in-app
+                    if let Ok(entries) = fs::read_dir(&out_dir) {
                         let newest = entries
                             .flatten()
                             .map(|e| e.path())
@@ -1094,42 +1376,52 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
 
         "CHECK_TOOLKIT_UPDATE" => {
             log_async(weak, store, "[Check] Đang kiểm tra bản cập nhật mới của VivoPCSuiteToolkit trên GitHub...");
-            let out = hidden_cmd("curl.exe")
+            let curl_tag = hidden_cmd("curl.exe")
                 .args([
                     "-sL", "--max-time", "12",
                     "-H", "User-Agent: VivoPCSuiteToolkit",
                     "https://api.github.com/repos/CheemsGalaxy/vivo-pcsuite-vi/releases/latest",
                 ])
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    let body = String::from_utf8_lossy(&o.stdout);
-                    if let Some(tag) = extract_json_string(&body, "\"tag_name\"") {
-                        let latest_clean = tag.trim_start_matches('v');
-                        let current_tag = format!("v{APP_VERSION}");
-                        let w_upd = weak.clone();
-                        if latest_clean == APP_VERSION {
-                            log_async(weak, store, format!("[OK] Bạn đang dùng bản Toolkit mới nhất ({current_tag})."));
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = w_upd.upgrade() {
-                                    ui.set_toolkit_update_text(format!("Đang dùng bản mới nhất ({current_tag})").into());
-                                }
-                            });
-                        } else {
-                            log_async(weak, store, format!("[OK] Có bản Toolkit mới: {tag} (hiện tại {current_tag})."));
-                            let tag_clone = tag.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = w_upd.upgrade() {
-                                    ui.set_toolkit_update_text(format!("Có bản mới: {tag_clone} — bấm GitHub Releases để tải").into());
-                                }
-                            });
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| extract_json_string(&String::from_utf8_lossy(&o.stdout), "\"tag_name\""));
+
+            let tag_opt = curl_tag.or_else(|| {
+                hidden_cmd("powershell")
+                    .args([
+                        "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                        "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; (Invoke-RestMethod -Uri 'https://api.github.com/repos/CheemsGalaxy/vivo-pcsuite-vi/releases/latest' -Headers @{'User-Agent'='VivoPCSuiteToolkit'} -TimeoutSec 12).tag_name",
+                    ])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+
+            if let Some(tag) = tag_opt {
+                let latest_clean = tag.trim_start_matches('v');
+                let current_tag = format!("v{APP_VERSION}");
+                let w_upd = weak.clone();
+                if latest_clean == APP_VERSION {
+                    log_async(weak, store, format!("[OK] Bạn đang dùng bản Toolkit mới nhất ({current_tag})."));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w_upd.upgrade() {
+                            ui.set_toolkit_update_text(format!("Đang dùng bản mới nhất ({current_tag})").into());
                         }
-                    } else {
-                        log_async(weak, store, "[WARN] Không đọc được phiên bản từ GitHub API.");
-                    }
+                    });
+                } else {
+                    log_async(weak, store, format!("[OK] Có bản Toolkit mới: {tag} (hiện tại {current_tag})."));
+                    let tag_clone = tag.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w_upd.upgrade() {
+                            ui.set_toolkit_update_text(format!("Có bản mới: {tag_clone} — bấm GitHub Releases để tải").into());
+                        }
+                    });
                 }
-                Ok(_) => log_async(weak, store, "[WARN] Không thể kết nối GitHub để kiểm tra cập nhật."),
-                Err(e) => log_async(weak, store, format!("[Lỗi] Không chạy được curl.exe: {e}")),
+            } else {
+                log_async(weak, store, "[WARN] Không thể kết nối GitHub để kiểm tra cập nhật.");
             }
         }
 
@@ -1305,7 +1597,7 @@ impl DictManager {
             .collect();
 
         let mut user_overrides = BTreeMap::new();
-        let core_user = app_data_root(work_dir).join("core").join("user_custom_vi.json");
+        let core_user = app_data_root().join("core").join("user_custom_vi.json");
         let ext_user = work_dir.join("user_custom_vi.json");
         let load_path = if ext_user.exists() { ext_user } else { core_user };
         if let Ok(text) = fs::read_to_string(&load_path) {
@@ -1326,12 +1618,12 @@ impl DictManager {
 
     fn save_user_overrides(&self, work_dir: &Path) -> Result<(), String> {
         let json = serialize_flat_json_map(&self.user_overrides);
-        let core_dir = app_data_root(work_dir).join("core");
+        let core_dir = app_data_root().join("core");
         fs::create_dir_all(&core_dir).map_err(|e| format!("Không tạo được thư mục core: {e}"))?;
         let core_file = core_dir.join("user_custom_vi.json");
         fs::write(&core_file, &json).map_err(|e| format!("Không lưu được user_custom_vi.json: {e}"))?;
         let ext_file = work_dir.join("user_custom_vi.json");
-        if ext_file.exists() {
+        if ext_file.exists() && !is_protected_system_dir(work_dir) && probe_dir_writable(work_dir) {
             let _ = fs::write(&ext_file, &json);
         }
         Ok(())
@@ -1432,6 +1724,27 @@ impl DictManager {
     }
 }
 
+fn try_start_task(
+    ui: &AppWindow,
+    log_model: &Rc<VecModel<LogEntry>>,
+    store: &LogStore,
+    action: String,
+    work_dir: &Path,
+) {
+    let install_dir_str = ui.get_install_dir().to_string();
+    let install_dir = PathBuf::from(&install_dir_str);
+    if action_requires_elevation(&action, &install_dir) && !is_elevated() {
+        store.push_ui(
+            ui,
+            log_model,
+            &format!("[WARN] Tác vụ {action} cần quyền Administrator để ghi vào thư mục hệ thống."),
+        );
+        ui.set_elevation_prompt_action(action.into());
+        return;
+    }
+    spawn_task(ui, log_model, store, action, work_dir.to_path_buf());
+}
+
 fn spawn_task(
     ui: &AppWindow,
     log_model: &Rc<VecModel<LogEntry>>,
@@ -1444,7 +1757,7 @@ fn spawn_task(
     }
     ui.set_is_busy(true);
     let install_dir_str = ui.get_install_dir().to_string();
-    save_install_dir_config(&work_dir, &install_dir_str);
+    save_install_dir_config(&install_dir_str);
     let install_dir = PathBuf::from(install_dir_str);
     let weak = ui.as_weak();
     store.push_ui(ui, log_model, &format!("[Run] Đang thực thi {action} trực tiếp trong app..."));
@@ -1471,7 +1784,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let dict_model = Rc::new(VecModel::<DictRow>::default());
     let dict_mgr = Rc::new(RefCell::new(DictManager::load(&work_dir)));
 
-    ui.set_install_dir(resolve_initial_install_dir(&work_dir).into());
+    ui.set_install_dir(resolve_initial_install_dir().into());
     ui.set_scripts(build_script_rows());
     ui.set_log_entries(ModelRc::from(log_model.clone()));
     ui.set_dict_rows(ModelRc::from(dict_model.clone()));
@@ -1492,10 +1805,16 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(ui) = ui_handle.upgrade() {
             let name_str = name.to_string();
             if name_str == "GO_SACH" {
+                let install_dir = PathBuf::from(ui.get_install_dir().to_string());
+                if action_requires_elevation("GO_SACH", &install_dir) && !is_elevated() {
+                    ls.push_ui(&ui, &lm, "[WARN] Tác vụ GO_SACH cần quyền Administrator để ghi vào thư mục hệ thống.");
+                    ui.set_elevation_prompt_action("GO_SACH".into());
+                    return;
+                }
                 ui.set_confirm_clean_visible(true);
                 return;
             }
-            spawn_task(&ui, &lm, &ls, name_str, wd.clone());
+            try_start_task(&ui, &lm, &ls, name_str, &wd);
         }
     });
 
@@ -1505,7 +1824,18 @@ fn main() -> Result<(), slint::PlatformError> {
     let wd = work_dir.clone();
     ui.on_confirm_clean_all(move || {
         if let Some(ui) = ui_handle.upgrade() {
-            spawn_task(&ui, &lm, &ls, "GO_SACH".into(), wd.clone());
+            try_start_task(&ui, &lm, &ls, "GO_SACH".into(), &wd);
+        }
+    });
+
+    let ui_handle = ui.as_weak();
+    let lm = log_model.clone();
+    let ls = log_store.clone();
+    ui.on_relaunch_admin(move || {
+        if relaunch_as_admin() {
+            std::process::exit(0);
+        } else if let Some(ui) = ui_handle.upgrade() {
+            ls.push_ui(&ui, &lm, "[WARN] Đã hủy yêu cầu quyền Administrator.");
         }
     });
 
@@ -1516,7 +1846,9 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(ui) = ui_handle.upgrade() {
             let p = path.to_string();
             ls.push_ui(&ui, &lm, &format!("[Run] Đang mở bộ cài đặt: {p}"));
-            let _ = Command::new(&p).spawn();
+            if !shell_execute_wide("open", &p, None) {
+                let _ = Command::new(&p).spawn();
+            }
         }
     });
 
@@ -1526,7 +1858,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let wd = work_dir.clone();
     ui.on_run_quick_all(move || {
         if let Some(ui) = ui_handle.upgrade() {
-            spawn_task(&ui, &lm, &ls, "VIET_HOA".into(), wd.clone());
+            try_start_task(&ui, &lm, &ls, "VIET_HOA".into(), &wd);
         }
     });
 
@@ -1548,6 +1880,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut cmd = hidden_cmd("powershell");
             cmd.args([
                 "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
                 "-Command",
                 "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $in=[Console]::In.ReadToEnd(); Set-Clipboard -Value $in",
             ])
@@ -1567,16 +1901,24 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui_handle = ui.as_weak();
     let lm = log_model.clone();
     let ls = log_store.clone();
-    let wd = work_dir.clone();
     ui.on_export_log(move || {
         if let Some(ui) = ui_handle.upgrade() {
             let report = ls.build_report(&ui);
             let file_name = format!("vivo-toolkit-log-{}.txt", local_timestamp_compact());
-            let desktop = std::env::var("USERPROFILE")
+            let export_dir = std::env::var_os("USERPROFILE")
                 .map(|u| PathBuf::from(u).join("Desktop"))
-                .ok()
-                .filter(|p| p.exists());
-            let out_path = desktop.unwrap_or_else(|| wd.clone()).join(&file_name);
+                .filter(|p| probe_dir_writable(p))
+                .or_else(|| {
+                    std::env::var_os("OneDrive")
+                        .map(|o| PathBuf::from(o).join("Desktop"))
+                        .filter(|p| probe_dir_writable(p))
+                })
+                .unwrap_or_else(|| {
+                    let logs = app_data_root().join("logs");
+                    let _ = fs::create_dir_all(&logs);
+                    logs
+                });
+            let out_path = export_dir.join(&file_name);
             match fs::write(&out_path, report.as_bytes()) {
                 Ok(()) => {
                     ls.push_ui(&ui, &lm, &format!("[OK] Đã xuất log: {}", out_path.display()));
@@ -1595,10 +1937,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui_handle = ui.as_weak();
     let lm = log_model.clone();
     let ls = log_store.clone();
-    let wd = work_dir.clone();
     ui.on_refresh_status(move || {
         if let Some(ui) = ui_handle.upgrade() {
-            save_install_dir_config(&wd, &ui.get_install_dir().to_string());
+            save_install_dir_config(&ui.get_install_dir().to_string());
             refresh_ui_status(&ui);
             ls.push_ui(&ui, &lm, "[Check] Đã cập nhật trạng thái hệ thống.");
         }
@@ -1624,7 +1965,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 "install" => ui.get_install_dir().to_string(),
                 "applog" => {
-                    let appdata = std::env::var("APPDATA").unwrap_or_default();
+                    let appdata = std::env::var_os("APPDATA").unwrap_or_default();
                     PathBuf::from(appdata).join("pcsuite").join("log").to_string_lossy().to_string()
                 }
                 _ => return,
@@ -1641,7 +1982,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(ui) = ui_handle.upgrade() {
             let u = url.to_string();
             ls.push_ui(&ui, &lm, &format!("[Link] {u}"));
-            let _ = hidden_cmd("rundll32").args(["url.dll,FileProtocolHandler", &u]).spawn();
+            shell_execute_wide("open", &u, None);
         }
     });
 
@@ -1741,4 +2082,134 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_synthetic_asar(header_json: &str, files_payload: &[u8]) -> Vec<u8> {
+        let hdr_bytes = header_json.as_bytes();
+        let pad_len = (4 - (hdr_bytes.len() % 4)) % 4;
+        let hdr_obj_size = 4 + hdr_bytes.len() + pad_len;
+        let hdr_size = 4 + hdr_obj_size;
+
+        let mut out = Vec::with_capacity(16 + hdr_bytes.len() + pad_len + files_payload.len());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&(hdr_size as u32).to_le_bytes());
+        out.extend_from_slice(&(hdr_obj_size as u32).to_le_bytes());
+        out.extend_from_slice(&(hdr_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(hdr_bytes);
+        out.extend(std::iter::repeat_n(0u8, pad_len));
+        out.extend_from_slice(files_payload);
+        out
+    }
+
+    #[test]
+    fn json_roundtrip_unicode_and_escapes() {
+        let mut map = BTreeMap::new();
+        map.insert("手机投屏".into(), "Chiếu màn hình".into());
+        map.insert("多行\"引号\"\n换行".into(), "Nhiều dòng \"nháy\"\nXuống dòng".into());
+        let serialized = serialize_flat_json_map(&map);
+        let parsed: BTreeMap<String, String> = parse_flat_json_pairs(&serialized).into_iter().collect();
+        assert_eq!(parsed, map);
+
+        let u_esc = r#"{"\u4e2d\u6587": "Tiếng Trung"}"#;
+        let u_pairs = parse_flat_json_pairs(u_esc);
+        assert_eq!(u_pairs, vec![("中文".into(), "Tiếng Trung".into())]);
+    }
+
+    #[test]
+    fn cjk_and_display_text_cleaning() {
+        assert!(has_cjk("原子笔记"));
+        assert!(has_cjk("hello 世界"));
+        assert!(!has_cjk("Tiếng Việt 123"));
+        assert!(!has_cjk("25fps"));
+        assert_eq!(clean_display_text("\r\n  另存为新笔记\t\n "), "另存为新笔记");
+        assert_eq!(clean_display_text("A   B\r\nC"), "A B C");
+    }
+
+    #[test]
+    fn curl_progress_and_log_classification() {
+        assert_eq!(parse_curl_percent("### 0.0%"), Some(0));
+        assert_eq!(parse_curl_percent("#### 42.6%"), Some(43));
+        assert_eq!(parse_curl_percent("########## 100.0%"), Some(100));
+        assert_eq!(parse_curl_percent("no percent here"), None);
+
+        assert_eq!(classify_line("[Lỗi] Thất bại").1, 3);
+        assert_eq!(classify_line("[WARN] Cảnh báo").1, 2);
+        assert_eq!(classify_line("[OK] Xong").1, 1);
+        assert_eq!(classify_line("[3/5] Đang chạy").1, 4);
+        assert_eq!(classify_line("[SYS] Sẵn sàng").0, "SYS");
+    }
+
+    #[test]
+    fn inspect_asar_detects_patch_and_version() {
+        let pkg = br#"{"name":"pcsuite","version":"7.0.6"}"#;
+        let sub_pkg = br#"{"name":"sub","version":"1.3.22"}"#;
+        let mut payload = Vec::new();
+        payload.extend_from_slice(sub_pkg);
+        let root_off = payload.len();
+        payload.extend_from_slice(pkg);
+
+        let unpatched_hdr = format!(
+            r#"{{"files":{{"node_modules":{{"files":{{"sub":{{"files":{{"package.json":{{"size":{},"offset":"0"}}}}}}}}}},"package.json":{{"size":{},"offset":"{}"}}}}}}"#,
+            sub_pkg.len(),
+            pkg.len(),
+            root_off
+        );
+        let unpatched_path = std::env::temp_dir().join(format!("test_unpatched_{}.asar", std::process::id()));
+        fs::write(&unpatched_path, build_synthetic_asar(&unpatched_hdr, &payload)).unwrap();
+        let res1 = inspect_asar(&unpatched_path);
+        let _ = fs::remove_file(&unpatched_path);
+        assert_eq!(res1, Some((false, "7.0.6".into())));
+
+        let patched_hdr = format!(
+            r#"{{"files":{{"dist":{{"files":{{"electron":{{"files":{{"vi_runtime_l10n.js":{{"size":0,"offset":"0"}}}}}}}}}},"package.json":{{"size":{},"offset":"{}"}}}}}}"#,
+            pkg.len(),
+            root_off
+        );
+        let patched_path = std::env::temp_dir().join(format!("test_patched_{}.asar", std::process::id()));
+        fs::write(&patched_path, build_synthetic_asar(&patched_hdr, &payload)).unwrap();
+        let res2 = inspect_asar(&patched_path);
+        let _ = fs::remove_file(&patched_path);
+        assert_eq!(res2, Some((true, "7.0.6".into())));
+    }
+
+    #[test]
+    fn protected_dirs_and_long_paths_and_elevation() {
+        assert!(is_protected_system_dir(Path::new(r"C:\Program Files\pcsuite")));
+        assert!(is_protected_system_dir(Path::new(r"C:\Program Files (x86)\pcsuite")));
+        assert!(is_protected_system_dir(Path::new(r"C:\Windows\System32")));
+        assert!(!is_protected_system_dir(Path::new(r"D:\UserApps\pcsuite")));
+
+        let short_w = to_long_path_wide(Path::new(r"C:\pcsuite\pcsuite.exe"));
+        assert!(!String::from_utf16_lossy(&short_w).starts_with(r"\\?\"));
+
+        let long_seg = "a".repeat(260);
+        let long_path = PathBuf::from(format!(r"C:\Users\Trần Văn A\{long_seg}\pcsuite.exe"));
+        let long_w = to_long_path_wide(&long_path);
+        let long_s = String::from_utf16_lossy(&long_w);
+        assert!(long_s.starts_with(r"\\?\"));
+        assert!(long_s.contains("Trần Văn A"));
+
+        assert!(!action_requires_elevation("QUET_CHUOI", Path::new(r"C:\Program Files (x86)\pcsuite")));
+        assert!(!action_requires_elevation("DON_CACHE", Path::new(r"C:\Program Files (x86)\pcsuite")));
+        assert!(!action_requires_elevation("TAI_BAN_MOI", Path::new(r"C:\Program Files (x86)\pcsuite")));
+        assert!(action_requires_elevation("TASK_AUTO", Path::new(r"D:\Portable\pcsuite")));
+        assert!(action_requires_elevation("GO_SACH", Path::new(r"D:\Portable\pcsuite")));
+        assert!(action_requires_elevation("VIET_HOA", Path::new(r"C:\Program Files (x86)\pcsuite")));
+    }
+
+    #[test]
+    fn embedded_dictionaries_parse_cleanly() {
+        let dict_bytes = EMBED_CORE_FILES.iter().find(|(n, _)| *n == "dictionary_vi.json").unwrap().1;
+        let dict_pairs = parse_flat_json_pairs(&String::from_utf8_lossy(dict_bytes));
+        let cjk_count = dict_pairs.iter().filter(|(k, _)| has_cjk(k)).count();
+        assert!(cjk_count > 6000, "expected >6000 CJK entries, got {cjk_count}");
+
+        let custom_bytes = EMBED_CORE_FILES.iter().find(|(n, _)| *n == "custom_vi.json").unwrap().1;
+        let custom_pairs = parse_flat_json_pairs(&String::from_utf8_lossy(custom_bytes));
+        assert!(!custom_pairs.is_empty());
+    }
 }
