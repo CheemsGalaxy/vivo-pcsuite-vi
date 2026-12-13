@@ -9,62 +9,72 @@ const exeVerHint = process.argv[4] || '';
 const installDir = arg.endsWith('.asar') || arg.endsWith('.tmp')
   ? path.resolve(path.dirname(arg), '..')
   : arg;
-const asarPath = arg.endsWith('.asar') || arg.endsWith('.tmp')
+const liveAsarPath = arg.endsWith('.asar') || arg.endsWith('.tmp')
   ? arg
   : path.join(arg, 'resources', 'app.asar');
 const outReport = path.join(outDir, 'missing_new.json');
 
-if (!fs.existsSync(asarPath)) {
-  console.error('[ERROR] Khong tim thay file:', asarPath);
+if (!fs.existsSync(liveAsarPath)) {
+  console.error('[ERROR] Khong tim thay file:', liveAsarPath);
   process.exit(1);
 }
 
-const fd = fs.openSync(asarPath, 'r');
-const sb = Buffer.alloc(16);
-fs.readSync(fd, sb, 0, 16, 0);
-const base = 8 + sb.readUInt32LE(4);
-const slen = sb.readUInt32LE(12);
-const hb = Buffer.alloc(slen);
-fs.readSync(fd, hb, 0, slen, 16);
-const hdr = JSON.parse(hb.toString('utf8'));
+const cjk = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+const uEsc = /\\u(?:[34][0-9a-fA-F]{3}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/;
 
-function getNode(relPath) {
-  let n = hdr;
-  for (const part of relPath.split('/')) {
-    if (!n.files || !n.files[part]) return null;
-    n = n.files[part];
-  }
-  return n;
-}
-
-function readAsarFile(relPath) {
-  const n = getNode(relPath);
-  if (!n || n.unpacked) return null;
-  const b = Buffer.alloc(Number(n.size));
-  fs.readSync(fd, b, 0, b.length, base + Number(n.offset));
-  return b.toString('utf8');
-}
-
-function listAllPaths(node, prefix = '', out = []) {
-  if (node.files) {
-    for (const [k, v] of Object.entries(node.files)) {
-      listAllPaths(v, prefix ? `${prefix}/${k}` : k, out);
+function openAsarReader(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  const sb = Buffer.alloc(16);
+  fs.readSync(fd, sb, 0, 16, 0);
+  const base = 8 + sb.readUInt32LE(4);
+  const slen = sb.readUInt32LE(12);
+  const hb = Buffer.alloc(slen);
+  fs.readSync(fd, hb, 0, slen, 16);
+  const hdr = JSON.parse(hb.toString('utf8'));
+  const getNode = (relPath) => {
+    let n = hdr;
+    for (const part of relPath.split('/')) {
+      if (!n.files || !n.files[part]) return null;
+      n = n.files[part];
     }
-  } else {
-    out.push(prefix);
-  }
-  return out;
+    return n;
+  };
+  const readAsarFile = (relPath) => {
+    const n = getNode(relPath);
+    if (!n || n.unpacked) return null;
+    const b = Buffer.alloc(Number(n.size));
+    fs.readSync(fd, b, 0, b.length, base + Number(n.offset));
+    return b.toString('utf8');
+  };
+  const listAllPaths = (node = hdr, prefix = '', out = []) => {
+    if (node.files) {
+      for (const [k, v] of Object.entries(node.files)) {
+        listAllPaths(v, prefix ? `${prefix}/${k}` : k, out);
+      }
+    } else {
+      out.push(prefix);
+    }
+    return out;
+  };
+  return { hdr, readAsarFile, listAllPaths, close: () => fs.closeSync(fd) };
 }
 
-const allPaths = listAllPaths(hdr);
-const indexHtmlPath = allPaths.find(p => p === 'dist/electron/index.html')
-  || allPaths.find(p => /(^|\/)index\.html$/.test(p) && !p.includes('node_modules'));
-const rendererDir = indexHtmlPath ? path.posix.dirname(indexHtmlPath) : 'dist/electron';
-const relFromRenderer = (name) => (rendererDir && rendererDir !== '.' ? `${rendererDir}/${name}` : name);
+function getRendererHelpers(asar) {
+  const allPaths = asar.listAllPaths();
+  const indexHtmlPath = allPaths.find(p => p === 'dist/electron/index.html')
+    || allPaths.find(p => /(^|\/)index\.html$/.test(p) && !p.includes('node_modules'));
+  const rendererDir = indexHtmlPath ? path.posix.dirname(indexHtmlPath) : 'dist/electron';
+  return {
+    rendererDir,
+    relFromRenderer: (name) => (rendererDir && rendererDir !== '.' ? `${rendererDir}/${name}` : name)
+  };
+}
 
-// 1. Check version & hooks
-const pkgStr = readAsarFile('package.json');
-const bundleVer = pkgStr ? (JSON.parse(pkgStr).version || 'unknown') : 'unknown';
+// 1. Check live bundle hooks, version & runtime dictionary
+const liveAsar = openAsarReader(liveAsarPath);
+const liveRel = getRendererHelpers(liveAsar).relFromRenderer;
+const livePkgStr = liveAsar.readAsarFile('package.json');
+const bundleVer = livePkgStr ? (JSON.parse(livePkgStr).version || 'unknown') : 'unknown';
 const pcsuiteVer = (() => {
   if (exeVerHint && exeVerHint !== 'unknown') return exeVerHint;
   try {
@@ -77,8 +87,8 @@ const pcsuiteVer = (() => {
   return bundleVer;
 })();
 
-const runtimeSrc = readAsarFile(relFromRenderer('vi_runtime_l10n.js'));
-const mainSrc = readAsarFile(relFromRenderer('main.js')) || '';
+const runtimeSrc = liveAsar.readAsarFile(liveRel('vi_runtime_l10n.js'));
+const mainSrc = liveAsar.readAsarFile(liveRel('main.js')) || '';
 const hasRuntime = Boolean(runtimeSrc);
 const hasMainHook = mainSrc.includes('__VIVO_VI_WEBCONTENTS_HOOK__');
 
@@ -86,20 +96,60 @@ console.log(`[INFO] Phien ban vivo PC Suite: v${pcsuiteVer}`);
 console.log(hasRuntime ? '[OK] Runtime Hook (vi_runtime_l10n.js): DA CAI DAT' : '[WARN] Runtime Hook (vi_runtime_l10n.js): CHUA CAI DAT');
 console.log(hasMainHook ? '[OK] Cloud Webview Hook (main.js): DA CAI DAT' : '[WARN] Cloud Webview Hook (main.js): CHUA CAI DAT');
 
-// parse runtime dictionary so we can separate truly uncovered strings from runtime-covered ones
 const runtimeCovered = new Set();
 if (runtimeSrc) {
   const m = runtimeSrc.match(/var DICT\s*=\s*(\{[\s\S]*?\});/);
   if (m) {
     try {
       const obj = JSON.parse(m[1]);
-      for (const k of Object.keys(obj)) runtimeCovered.add(k.trim());
+      for (const k of Object.keys(obj)) {
+        const tk = k.trim();
+        if (cjk.test(tk)) runtimeCovered.add(tk);
+      }
     } catch {}
   }
 }
 
-const cjk = /[\u4e00-\u9fa5]/;
-const uEsc = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/;
+// also load embedded & user CJK dictionaries so auditing from clean backup measures true uncovered strings
+for (const dictName of ['dictionary_vi.json', 'custom_vi.json', 'user_custom_vi.json']) {
+  const dp = path.join(__dirname, dictName);
+  if (!fs.existsSync(dp)) continue;
+  try {
+    const obj = JSON.parse(fs.readFileSync(dp, 'utf8'));
+    for (const k of Object.keys(obj)) {
+      const tk = k.trim();
+      if (cjk.test(tk)) runtimeCovered.add(tk);
+    }
+  } catch {}
+}
+
+// prefer auditing from unpatched original backup when available and matching current version
+let auditAsar = liveAsar;
+let auditSourcePath = liveAsarPath;
+for (const cand of [path.join(installDir, '_backup', 'app.asar'), `${liveAsarPath}.bak`]) {
+  if (!fs.existsSync(cand) || path.resolve(cand) === path.resolve(liveAsarPath)) continue;
+  try {
+    const candAsar = openAsarReader(cand);
+    const candRel = getRendererHelpers(candAsar).relFromRenderer;
+    const candPatched = Boolean(candAsar.readAsarFile(candRel('vi_runtime_l10n.js')));
+    const candPkgStr = candAsar.readAsarFile('package.json');
+    const candVer = candPkgStr ? (JSON.parse(candPkgStr).version || 'unknown') : 'unknown';
+    const verOk = bundleVer === 'unknown' || candVer === 'unknown' || candVer === bundleVer;
+    if (!candPatched && verOk) {
+      liveAsar.close();
+      auditAsar = candAsar;
+      auditSourcePath = cand;
+      console.log(`[INFO] Quet chuoi tu ban sao luu goc: ${cand}`);
+      break;
+    }
+    candAsar.close();
+  } catch {}
+}
+
+const hdr = auditAsar.hdr;
+const readAsarFile = auditAsar.readAsarFile;
+const relFromRenderer = getRendererHelpers(auditAsar).relFromRenderer;
+const fsCloseAudit = () => auditAsar.close();
 
 function decode(raw) {
   try {
@@ -226,9 +276,9 @@ function walk(n, p = '') {
 }
 
 walk(hdr);
-fs.closeSync(fd);
+fsCloseAudit();
 
-// 4. Check Qt mirror binaries status
+// 4. Check Qt mirror binaries & vivoControl Remote Control PC modules
 for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
   const full = path.join(installDir, rel);
   const bak = path.join(installDir, '_backup_mirror', path.basename(rel));
@@ -247,24 +297,50 @@ for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScr
     : `[WARN] Qt module ${rel}: CHUA VIET HOA (hoac chua co _backup_mirror)`);
 }
 
+const vcAsar = path.join(installDir, 'vivoControl', 'resources', 'app.asar');
+if (fs.existsSync(vcAsar)) {
+  let vcPatched = false;
+  try {
+    const vc = openAsarReader(vcAsar);
+    const vzh = vc.readAsarFile('dist/assets/lang/vzh_rCN.json') || '';
+    vcPatched = vzh.includes('Thiết bị này đã sẵn sàng') || vzh.includes('Điều khiển PC từ xa');
+    vc.close();
+  } catch {}
+  console.log(vcPatched
+    ? '[OK] Remote Control PC (vivoControl\\resources\\app.asar): DA VIET HOA'
+    : '[WARN] Remote Control PC (vivoControl\\resources\\app.asar): CHUA VIET HOA');
+}
+
+const psJson = path.join(installDir, 'vivoControl', 'depends', 'x64', 'privacy_screen_i18n.json');
+if (fs.existsSync(psJson)) {
+  let psPatched = false;
+  try {
+    const raw = fs.readFileSync(psJson, 'utf8');
+    psPatched = raw.includes('chế độ riêng tư');
+  } catch {}
+  console.log(psPatched
+    ? '[OK] Privacy Mode (privacy_screen_i18n.json): DA VIET HOA'
+    : '[WARN] Privacy Mode (privacy_screen_i18n.json): CHUA VIET HOA');
+}
+
 // 5. Summary & JSON export
-const totalMissing = missingLocale.size + missingUi.size + missingTpl.size;
-console.log(`[INFO] Chuoi duoc phu boi Runtime Hook: ${runtimeCoveredCount}`);
+const out = {};
+for (const [s] of missingLocale) if (cjk.test(s)) out[s] = '';
+for (const [s] of missingUi) if (cjk.test(s) && !(s in out)) out[s] = '';
+for (const [s] of missingTpl) if (cjk.test(s) && !(s in out)) out[s] = '';
+const totalMissing = Object.keys(out).length;
+console.log(`[INFO] Chuoi duoc phu boi Runtime/Tu dien: ${runtimeCoveredCount}`);
 console.log(`[INFO] Ket qua quet chuoi sot: ${totalMissing} muc (Locale: ${missingLocale.size} | UI tinh: ${missingUi.size} | Template: ${missingTpl.size})`);
 
 if (totalMissing > 0) {
-  const out = {};
-  for (const [s] of missingLocale) out[s] = '';
-  for (const [s] of missingUi) if (!(s in out)) out[s] = '';
-  for (const [s] of missingTpl) if (!(s in out)) out[s] = '';
   fs.writeFileSync(outReport, JSON.stringify(out, null, 2), 'utf8');
-  console.log(`[OK] Da xuat ${Object.keys(out).length} chuoi sot ra: ${outReport}`);
+  console.log(`[OK] Da xuat ${totalMissing} chuoi sot ra: ${outReport}`);
 
   const preview = Object.keys(out).slice(0, 12);
   console.log('[INFO] Mau chuoi sot dau tien:');
   for (const s of preview) console.log(`  - ${s}`);
-  if (Object.keys(out).length > preview.length) {
-    console.log(`  ... va con ${Object.keys(out).length - preview.length} chuoi khac trong missing_new.json`);
+  if (totalMissing > preview.length) {
+    console.log(`  ... va con ${totalMissing - preview.length} chuoi khac trong missing_new.json`);
   }
 } else {
   if (fs.existsSync(outReport)) fs.unlinkSync(outReport);

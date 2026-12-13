@@ -18,9 +18,8 @@ if (!fs.existsSync(origAsarPath)) {
 }
 
 // check electron fuse sentinel so future builds enabling ASAR integrity validation warn early
-(function checkElectronFuse() {
+function checkElectronFuse(exePath, exeLabel) {
   try {
-    const exePath = path.join(installDir, 'pcsuite.exe');
     if (!fs.existsSync(exePath)) return;
     const fd = fs.openSync(exePath, 'r');
     try {
@@ -36,7 +35,7 @@ if (!fs.existsSync(origAsarPath)) {
           const fuseStart = idx + sentinel.length + 2;
           const asarIntegrity = buf[fuseStart + 4];
           if (asarIntegrity === 0x31) {
-            console.warn('[WARN] Phat hien Electron Fuse EnableEmbeddedAsarIntegrityValidation=1 trong pcsuite.exe! Ban PC Suite nay co the tu choi chay neu sua app.asar.');
+            console.warn(`[WARN] Phat hien Electron Fuse EnableEmbeddedAsarIntegrityValidation=1 trong ${exeLabel}! Ban PC Suite nay co the tu choi chay neu sua app.asar.`);
           }
           break;
         }
@@ -47,16 +46,27 @@ if (!fs.existsSync(origAsarPath)) {
       fs.closeSync(fd);
     }
   } catch {}
-})();
+}
+checkElectronFuse(path.join(installDir, 'pcsuite.exe'), 'pcsuite.exe');
 
-// 1. Load dictionaries (user_custom_vi.json > custom_vi.json > dictionary_vi.json)
-const baseDict = JSON.parse(fs.readFileSync(path.join(coreDir, 'dictionary_vi.json'), 'utf8'));
+// 1. Load dictionaries (user_custom_vi.json > custom_vi.json > dictionary_vi.json), dropping non-CJK keys
+const CJK_KEY_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+function loadCjkDict(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  const clean = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' && CJK_KEY_RE.test(k)) clean[k] = v;
+  }
+  return clean;
+}
+const baseDict = loadCjkDict(path.join(coreDir, 'dictionary_vi.json'));
 const customDictPath = path.join(coreDir, 'custom_vi.json');
 const userCustomDictPath = path.join(coreDir, 'user_custom_vi.json');
 const customDict = Object.assign(
   {},
-  fs.existsSync(customDictPath) ? JSON.parse(fs.readFileSync(customDictPath, 'utf8')) : {},
-  fs.existsSync(userCustomDictPath) ? JSON.parse(fs.readFileSync(userCustomDictPath, 'utf8')) : {}
+  loadCjkDict(customDictPath),
+  loadCjkDict(userCustomDictPath)
 );
 
 const runtimeExtras = {
@@ -254,8 +264,52 @@ for (const [k, v] of Object.entries(baseDict)) fullMap.set(k, v);
 for (const [k, v] of Object.entries(runtimeExtras)) fullMap.set(k, v);
 for (const [k, v] of Object.entries(customDict)) fullMap.set(k, v);
 
-// 2. Open source ASAR
-const inFd = fs.openSync(origAsarPath, 'r');
+// 2. Open clean backup ASAR when version matches so re-translation always starts from untouched source
+function inspectAsarQuick(asarFile) {
+  const fd = fs.openSync(asarFile, 'r');
+  try {
+    const sb = Buffer.alloc(16);
+    fs.readSync(fd, sb, 0, 16, 0);
+    const hdrSize = sb.readUInt32LE(4);
+    const strSize = sb.readUInt32LE(12);
+    const base = 8 + hdrSize;
+    const hb = Buffer.alloc(strSize);
+    fs.readSync(fd, hb, 0, strSize, 16);
+    const hdr = JSON.parse(hb.toString('utf8'));
+    let ver = null;
+    if (hdr.files && hdr.files['package.json']) {
+      const n = hdr.files['package.json'];
+      const pb = Buffer.alloc(Number(n.size));
+      fs.readSync(fd, pb, 0, pb.length, base + Number(n.offset));
+      try { ver = JSON.parse(pb.toString('utf8')).version || null; } catch {}
+    }
+    let hasHook = false;
+    (function walkHook(node) {
+      if (!node || !node.files || hasHook) return;
+      for (const [k, v] of Object.entries(node.files)) {
+        if (k === 'vi_runtime_l10n.js') { hasHook = true; return; }
+        walkHook(v);
+      }
+    })(hdr);
+    return { ver, hasHook };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+let sourceAsarPath = origAsarPath;
+const backupAsarPath = path.join(installDir, '_backup', 'app.asar');
+if (fs.existsSync(backupAsarPath) && path.resolve(backupAsarPath) !== path.resolve(origAsarPath)) {
+  try {
+    const liveInfo = inspectAsarQuick(origAsarPath);
+    const bakInfo = inspectAsarQuick(backupAsarPath);
+    if (!bakInfo.hasHook && (!liveInfo.ver || !bakInfo.ver || liveInfo.ver === bakInfo.ver)) {
+      sourceAsarPath = backupAsarPath;
+    }
+  } catch {}
+}
+
+const inFd = fs.openSync(sourceAsarPath, 'r');
 const sb = Buffer.alloc(16);
 fs.readSync(inFd, sb, 0, 16, 0);
 const origHeaderSize = sb.readUInt32LE(4);
@@ -1652,3 +1706,333 @@ function patchQtBinaryInPlace(relPath) {
 for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
   try { patchQtBinaryInPlace(rel); } catch (e) { console.warn(`[WARN] Bo qua ${rel}: ${e.message}`); }
 }
+
+// 10. Patch vivoControl (Remote Control PC / 远控PC) Electron ASAR & Privacy Mode JSON
+function polishVivoControlVi(str) {
+  return String(str)
+    .normalize('NFC')
+    .replace(/PC từ xa vivo/g, 'vivo Điều khiển PC từ xa')
+    .replace(/PC từ xa/g, 'Điều khiển PC từ xa')
+    .replace(/vivo办公套件/g, 'vivo Office Suite');
+}
+
+const sortedFullMapKeys = [...fullMap.keys()].sort((a, b) => b.length - a.length);
+
+function translateVivoControlLeaf(zhVal, viVal) {
+  if (typeof zhVal !== 'string') return viVal !== undefined ? viVal : zhVal;
+  const zTrim = zhVal.trim();
+  const zNfc = zTrim.normalize('NFC');
+  if (Object.prototype.hasOwnProperty.call(customDict, zTrim)) return customDict[zTrim];
+  if (Object.prototype.hasOwnProperty.call(customDict, zNfc)) return customDict[zNfc];
+  if (fullMap.has(zhVal)) return fullMap.get(zhVal);
+  if (fullMap.has(zTrim)) return fullMap.get(zTrim);
+  if (fullMap.has(zNfc)) return fullMap.get(zNfc);
+  if (typeof viVal === 'string' && viVal.trim() && !cjkRe.test(viVal)) {
+    return polishVivoControlVi(viVal);
+  }
+  let out = zhVal;
+  for (const k of sortedFullMapKeys) {
+    if (out.includes(k)) out = out.split(k).join(fullMap.get(k));
+  }
+  return polishVivoControlVi(out);
+}
+
+function mergeVivoControlLocale(zhNode, viNode) {
+  if (typeof zhNode === 'string') return translateVivoControlLeaf(zhNode, viNode);
+  if (Array.isArray(zhNode)) {
+    return zhNode.map((item, idx) => mergeVivoControlLocale(item, Array.isArray(viNode) ? viNode[idx] : undefined));
+  }
+  if (zhNode && typeof zhNode === 'object') {
+    const res = {};
+    for (const [k, v] of Object.entries(zhNode)) {
+      res[k] = mergeVivoControlLocale(v, viNode && typeof viNode === 'object' ? viNode[k] : undefined);
+    }
+    return res;
+  }
+  return zhNode;
+}
+
+function replaceInlinedVzhLocale(code, serializedJsonStrLiteral) {
+  const marker = 'JSON.parse(\'{"remote":{"VivoRemotePC":"vivo远控PC"';
+  let out = code;
+  let searchFrom = 0;
+  let replaced = 0;
+  while (true) {
+    const idx = out.indexOf(marker, searchFrom);
+    if (idx === -1) break;
+    const quoteStart = idx + 'JSON.parse('.length;
+    let j = quoteStart + 1;
+    let quoteEnd = -1;
+    while (j < out.length) {
+      const ch = out[j];
+      if (ch === '\\') { j += 2; continue; }
+      if (ch === '\'') { quoteEnd = j; break; }
+      j++;
+    }
+    if (quoteEnd === -1) break;
+    out = out.slice(0, quoteStart) + serializedJsonStrLiteral + out.slice(quoteEnd + 1);
+    searchFrom = quoteStart + serializedJsonStrLiteral.length;
+    replaced++;
+  }
+  return { code: out, replaced };
+}
+
+function patchVivoControlAsar() {
+  const vcAsarPath = path.join(installDir, 'vivoControl', 'resources', 'app.asar');
+  if (!fs.existsSync(vcAsarPath)) return;
+
+  checkElectronFuse(path.join(installDir, 'vivoControl', 'vivocontrol.exe'), 'vivocontrol.exe');
+
+  const bakDir = path.join(installDir, '_backup');
+  fs.mkdirSync(bakDir, { recursive: true });
+  const vcBakPath = path.join(bakDir, 'vivoControl_app.asar');
+  const vcMetaPath = path.join(bakDir, 'vivoControl_meta.json');
+  const vcExePath = path.join(installDir, 'vivoControl', 'vivocontrol.exe');
+  const exeIdentity = fs.existsSync(vcExePath) ? getPeIdentity(fs.readFileSync(vcExePath)) : 'none';
+
+  const openAsarRaw = (asarFile) => {
+    const afd = fs.openSync(asarFile, 'r');
+    const asb = Buffer.alloc(16);
+    fs.readSync(afd, asb, 0, 16, 0);
+    const hdrSize = asb.readUInt32LE(4);
+    const strSize = asb.readUInt32LE(12);
+    const baseOff = 8 + hdrSize;
+    const hb = Buffer.alloc(strSize);
+    fs.readSync(afd, hb, 0, strSize, 16);
+    const hdrObj = JSON.parse(hb.toString('utf8'));
+    const readRel = (rel) => {
+      const n = getNode(hdrObj, rel);
+      if (!n || n.unpacked) return null;
+      const b = Buffer.alloc(Number(n.size));
+      fs.readSync(afd, b, 0, b.length, baseOff + Number(n.offset));
+      return b;
+    };
+    return { afd, baseOff, hdrObj, readRel };
+  };
+
+  let liveIsUnpatched = false;
+  try {
+    const liveCheck = openAsarRaw(vcAsarPath);
+    try {
+      const vzhLive = liveCheck.readRel('dist/assets/lang/vzh_rCN.json');
+      if (vzhLive) {
+        const s = vzhLive.toString('utf8');
+        liveIsUnpatched = s.includes('本设备已准备就绪') || s.includes('vivo远控PC');
+      }
+    } finally {
+      fs.closeSync(liveCheck.afd);
+    }
+  } catch {}
+
+  const prevMeta = loadMirrorMeta(vcMetaPath);
+  const needRefreshBak = !fs.existsSync(vcBakPath)
+    || (liveIsUnpatched && prevMeta.peIdentity !== exeIdentity);
+  if (needRefreshBak) {
+    fs.copyFileSync(vcAsarPath, vcBakPath);
+    fs.writeFileSync(vcMetaPath, JSON.stringify({ appVersion: currentAppVersion, peIdentity: exeIdentity }, null, 2), 'utf8');
+    console.log(`[Backup] Cap nhat ban sao luu goc vivoControl_app.asar (${currentAppVersion})`);
+  }
+
+  const srcAsarPath = fs.existsSync(vcBakPath) ? vcBakPath : vcAsarPath;
+  const vcIn = openAsarRaw(srcAsarPath);
+  try {
+    const vzhBuf = vcIn.readRel('dist/assets/lang/vzh_rCN.json');
+    const vviBuf = vcIn.readRel('dist/assets/lang/vvi.json');
+    if (!vzhBuf) {
+      console.warn('[WARN] Khong tim thay dist/assets/lang/vzh_rCN.json trong vivoControl');
+      return;
+    }
+
+    const zhObj = JSON.parse(vzhBuf.toString('utf8'));
+    const viObj = vviBuf ? JSON.parse(vviBuf.toString('utf8')) : {};
+    const mergedObj = mergeVivoControlLocale(zhObj, viObj);
+    const mergedStr = JSON.stringify(mergedObj);
+    const serializedJsonStrLiteral = JSON.stringify(mergedStr);
+
+    const vcReplacements = new Map();
+    vcReplacements.set('dist/assets/lang/vzh_rCN.json', Buffer.from(mergedStr, 'utf8'));
+
+    const vcFiles = listFiles(vcIn.hdrObj);
+    let vcFilesPatched = 1;
+    let vcInlineHits = 0;
+    let vcStaticHits = 0;
+
+    for (const { path: rel, node } of vcFiles) {
+      if (node.unpacked || rel.startsWith('node_modules/') || rel.startsWith('dist/assets/lang/')) continue;
+      if (rel.endsWith('.html')) {
+        let html = vcIn.readRel(rel).toString('utf8');
+        const origHtml = html;
+        for (const k of sortedFullMapKeys) {
+          if (html.includes(k)) html = html.split(k).join(fullMap.get(k));
+        }
+        if (html !== origHtml) {
+          vcReplacements.set(rel, Buffer.from(html, 'utf8'));
+          vcFilesPatched++;
+        }
+        continue;
+      }
+      if (!rel.endsWith('.js') || !rel.startsWith('dist/')) continue;
+
+      let jsCode = vcIn.readRel(rel).toString('utf8');
+      let changed = false;
+
+      if (jsCode.includes('{"remote":{"VivoRemotePC":"vivo远控PC"')) {
+        const inlineRes = replaceInlinedVzhLocale(jsCode, serializedJsonStrLiteral);
+        if (inlineRes.replaced > 0) {
+          jsCode = inlineRes.code;
+          vcInlineHits += inlineRes.replaced;
+          changed = true;
+        }
+      }
+
+      // patch hardcoded renderer UI strings (like "手机或平板远程控制电脑" in dist/3.js) while keeping main.js safe
+      if (rel !== 'dist/main.js' && (cjkRe.test(jsCode) || uEscCjkRe.test(jsCode))) {
+        const staticRes = patchJsCode(jsCode);
+        if (staticRes.replacedCount > 0) {
+          jsCode = staticRes.code;
+          vcStaticHits += staticRes.replacedCount;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        new vm.Script(jsCode);
+        vcReplacements.set(rel, Buffer.from(jsCode, 'utf8'));
+        vcFilesPatched++;
+      }
+    }
+
+    const vcNewHdr = JSON.parse(JSON.stringify(vcIn.hdrObj));
+    const vcEntries = [];
+    (function collectVc(oNode, nNode, prefix = '') {
+      if (nNode.files) {
+        for (const k of Object.keys(nNode.files)) {
+          collectVc(oNode ? oNode.files[k] : null, nNode.files[k], prefix ? `${prefix}/${k}` : k);
+        }
+      } else if (!nNode.unpacked && nNode.offset !== undefined) {
+        vcEntries.push({
+          path: prefix,
+          origOffset: oNode ? Number(oNode.offset) : Number.MAX_SAFE_INTEGER,
+          origSize: oNode ? Number(oNode.size) : 0,
+          newNode: nNode
+        });
+      }
+    })(vcIn.hdrObj, vcNewHdr);
+    vcEntries.sort((a, b) => a.origOffset - b.origOffset);
+
+    let vcOff = 0;
+    for (const e of vcEntries) {
+      const rep = vcReplacements.get(e.path);
+      e.newNode.offset = String(vcOff);
+      if (rep) {
+        e.newNode.size = rep.length;
+        if (e.newNode.integrity) e.newNode.integrity = computeIntegrity(rep, e.newNode.integrity.blockSize || 4194304);
+        vcOff += rep.length;
+      } else {
+        vcOff += e.origSize;
+      }
+    }
+
+    const vcHdrBuf = Buffer.from(JSON.stringify(vcNewHdr), 'utf8');
+    const vcPadLen = (4 - (vcHdrBuf.length % 4)) % 4;
+    const vcHdrObjSize = 4 + vcHdrBuf.length + vcPadLen;
+    const vcHdrSize = 4 + vcHdrObjSize;
+    const vcPfx = Buffer.alloc(16);
+    vcPfx.writeUInt32LE(4, 0);
+    vcPfx.writeUInt32LE(vcHdrSize, 4);
+    vcPfx.writeUInt32LE(vcHdrObjSize, 8);
+    vcPfx.writeUInt32LE(vcHdrBuf.length, 12);
+
+    const vcTmpPath = vcAsarPath + '.tmp';
+    const vcOutFd = fs.openSync(vcTmpPath, 'w');
+    try {
+      fs.writeSync(vcOutFd, vcPfx);
+      fs.writeSync(vcOutFd, vcHdrBuf);
+      if (vcPadLen > 0) fs.writeSync(vcOutFd, Buffer.alloc(vcPadLen));
+      const vcCopyBuf = Buffer.allocUnsafe(4 * 1024 * 1024);
+      for (const e of vcEntries) {
+        const rep = vcReplacements.get(e.path);
+        if (rep) {
+          fs.writeSync(vcOutFd, rep);
+        } else {
+          let rem = e.origSize, pos = vcIn.baseOff + e.origOffset;
+          while (rem > 0) {
+            const n = fs.readSync(vcIn.afd, vcCopyBuf, 0, Math.min(rem, vcCopyBuf.length), pos);
+            fs.writeSync(vcOutFd, vcCopyBuf, 0, n);
+            pos += n; rem -= n;
+          }
+        }
+      }
+    } finally {
+      fs.closeSync(vcOutFd);
+    }
+    fs.renameSync(vcTmpPath, vcAsarPath);
+    console.log(`[OK] Da va vivoControl\\resources\\app.asar (${vcFilesPatched} file, ${vcInlineHits} goi locale, ${vcStaticHits} chuoi JS)`);
+  } finally {
+    fs.closeSync(vcIn.afd);
+  }
+}
+
+function patchPrivacyScreenI18n() {
+  const candidates = [
+    { rel: path.join('vivoControl', 'depends', 'x64', 'privacy_screen_i18n.json'), bakName: 'privacy_screen_i18n.json' },
+    { rel: path.join('vivoControl', 'depends', 'x32', 'privacy_screen_i18n.json'), bakName: 'privacy_screen_i18n_x32.json' }
+  ];
+  const bakDir = path.join(installDir, '_backup_mirror');
+  fs.mkdirSync(bakDir, { recursive: true });
+
+  for (const { rel, bakName } of candidates) {
+    const fullPath = path.join(installDir, rel);
+    if (!fs.existsSync(fullPath)) continue;
+
+    const bakPath = path.join(bakDir, bakName);
+    const curRaw = fs.readFileSync(fullPath, 'utf8');
+    let curIsUnpatched = false;
+    try {
+      const parsed = JSON.parse(curRaw);
+      const zhEntry = (parsed.i18n || []).find(item => item && item.language === 'vzh_rCN');
+      curIsUnpatched = Boolean(zhEntry && zhEntry.content && CJK_KEY_RE.test(zhEntry.content.line1 || ''));
+    } catch {}
+
+    if (!fs.existsSync(bakPath) || curIsUnpatched) {
+      fs.writeFileSync(bakPath, curRaw, 'utf8');
+    }
+
+    const cleanObj = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+    if (!Array.isArray(cleanObj.i18n)) continue;
+    const viEntry = cleanObj.i18n.find(item => item && item.language === 'vvi');
+    let updated = 0;
+
+    for (const item of cleanObj.i18n) {
+      if (!item || item.language !== 'vzh_rCN') continue;
+      if (item.title && typeof item.title === 'object') {
+        if (typeof item.title.primary === 'string') {
+          item.title.primary = translateVivoControlLeaf(item.title.primary, viEntry && viEntry.title ? viEntry.title.primary : undefined);
+          updated++;
+        }
+        if (typeof item.title.secondary === 'string') {
+          item.title.secondary = translateVivoControlLeaf(item.title.secondary, viEntry && viEntry.title ? viEntry.title.secondary : undefined);
+          updated++;
+        }
+      }
+      if (item.content && typeof item.content === 'object') {
+        for (const [k, v] of Object.entries(item.content)) {
+          if (typeof v !== 'string') continue;
+          const exact = translateVivoControlLeaf(v, viEntry && viEntry.content ? viEntry.content[k] : undefined);
+          item.content[k] = exact;
+          updated++;
+        }
+      }
+    }
+
+    const nextJson = JSON.stringify(cleanObj, null, 4) + '\n';
+    JSON.parse(nextJson);
+    const tmpPath = fullPath + '.tmp';
+    fs.writeFileSync(tmpPath, nextJson, 'utf8');
+    fs.renameSync(tmpPath, fullPath);
+    console.log(`[OK] Da va ${rel} (${updated} muc Che do rieng tu)`);
+  }
+}
+
+try { patchVivoControlAsar(); } catch (e) { console.warn(`[WARN] Bo qua vivoControl: ${e.message}`); }
+try { patchPrivacyScreenI18n(); } catch (e) { console.warn(`[WARN] Bo qua privacy_screen_i18n.json: ${e.message}`); }

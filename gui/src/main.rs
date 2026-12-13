@@ -1216,11 +1216,18 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 log_async(weak, store, format!("[Lỗi] Không thể khôi phục app.asar: {e}"));
                 return;
             }
+            let vc_bak = bak_dir.join("vivoControl_app.asar");
+            let vc_target = install_dir.join("vivoControl").join("resources").join("app.asar");
+            if vc_bak.exists() && vc_target.parent().map(|p| p.exists()).unwrap_or(false) {
+                let _ = fs::copy(&vc_bak, &vc_target);
+            }
             let mirror_bak = install_dir.join("_backup_mirror");
             for (src_name, rel_dst) in [
                 ("vivoScreen.exe", Path::new("vivoScreen").join("vivoScreen.exe")),
                 ("PCMode.exe", Path::new("vivoScreen").join("PCMode.exe")),
                 ("vCamera_core.dll", Path::new("vivoCamera").join("vCamera_core.dll")),
+                ("privacy_screen_i18n.json", Path::new("vivoControl").join("depends").join("x64").join("privacy_screen_i18n.json")),
+                ("privacy_screen_i18n_x32.json", Path::new("vivoControl").join("depends").join("x32").join("privacy_screen_i18n.json")),
             ] {
                 let s = mirror_bak.join(src_name);
                 if s.exists() {
@@ -1473,7 +1480,7 @@ fn read_json_string_token(chars: &[char], idx: &mut usize) -> Option<String> {
     None
 }
 
-fn parse_flat_json_pairs(src: &str) -> Vec<(String, String)> {
+fn parse_flat_json_pairs_raw(src: &str) -> Vec<(String, String)> {
     let chars: Vec<char> = src.chars().collect();
     let mut idx = 0;
     let mut pairs = Vec::new();
@@ -1499,6 +1506,14 @@ fn parse_flat_json_pairs(src: &str) -> Vec<(String, String)> {
     pairs
 }
 
+// silently drop non-CJK keys so Vietnamese strings never leak into the Chinese source column
+fn parse_flat_json_pairs(src: &str) -> Vec<(String, String)> {
+    parse_flat_json_pairs_raw(src)
+        .into_iter()
+        .filter(|(k, _)| has_cjk(k))
+        .collect()
+}
+
 fn escape_json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {
@@ -1516,12 +1531,13 @@ fn escape_json_str(s: &str) -> String {
 }
 
 fn serialize_flat_json_map(map: &BTreeMap<String, String>) -> String {
-    if map.is_empty() {
+    let filtered: Vec<(&String, &String)> = map.iter().filter(|(k, _)| has_cjk(k)).collect();
+    if filtered.is_empty() {
         return "{\n}\n".into();
     }
     let mut out = String::from("{\n");
-    let len = map.len();
-    for (i, (k, v)) in map.iter().enumerate() {
+    let len = filtered.len();
+    for (i, (k, v)) in filtered.into_iter().enumerate() {
         out.push_str("  \"");
         out.push_str(&escape_json_str(k));
         out.push_str("\": \"");
@@ -1638,6 +1654,9 @@ impl DictManager {
         if key.trim().is_empty() {
             return Err("Chuỗi gốc tiếng Trung không được để trống.".into());
         }
+        if !has_cjk(&key) {
+            return Err("Chuỗi gốc phải chứa ít nhất 1 ký tự tiếng Trung (CJK).".into());
+        }
         if let Some(def) = self.base_map.get(&key) {
             if def == &vi {
                 self.user_overrides.remove(&key);
@@ -1655,21 +1674,21 @@ impl DictManager {
         self.save_user_overrides(work_dir)
     }
 
-    fn refresh_ui(&mut self, ui: &AppWindow, model: &Rc<VecModel<DictRow>>) {
+    fn build_filtered_rows(&self) -> Vec<DictRow> {
         let q = self.query.trim().to_lowercase();
         let mut matched: Vec<DictRow> = Vec::new();
 
         // show user-added entries not present in base dictionary first
-        for (zh, vi) in &self.user_overrides {
-            if self.base_map.contains_key(zh) {
+        for (source_zh, vi) in &self.user_overrides {
+            if self.base_map.contains_key(source_zh) || !has_cjk(source_zh) {
                 continue;
             }
-            if !q.is_empty() && !zh.to_lowercase().contains(&q) && !vi.to_lowercase().contains(&q) {
+            if !q.is_empty() && !source_zh.to_lowercase().contains(&q) && !vi.to_lowercase().contains(&q) {
                 continue;
             }
             matched.push(DictRow {
-                zh: zh.clone().into(),
-                zh_display: clean_display_text(zh).into(),
+                source_zh: source_zh.clone().into(),
+                zh_display: clean_display_text(source_zh).into(),
                 vi: vi.clone().into(),
                 vi_display: clean_display_text(vi).into(),
                 default_vi: "(Tự thêm mới)".into(),
@@ -1677,29 +1696,35 @@ impl DictManager {
             });
         }
 
-        for (zh, def_vi) in &self.base_entries {
-            let custom_val = self.user_overrides.get(zh);
+        for (source_zh, def_vi) in &self.base_entries {
+            let custom_val = self.user_overrides.get(source_zh);
             let is_custom = custom_val.is_some();
             if self.only_custom && !is_custom {
                 continue;
             }
             let cur_vi = custom_val.unwrap_or(def_vi);
             if !q.is_empty()
-                && !zh.to_lowercase().contains(&q)
+                && !source_zh.to_lowercase().contains(&q)
                 && !cur_vi.to_lowercase().contains(&q)
                 && !def_vi.to_lowercase().contains(&q)
             {
                 continue;
             }
             matched.push(DictRow {
-                zh: zh.clone().into(),
-                zh_display: clean_display_text(zh).into(),
+                source_zh: source_zh.clone().into(),
+                zh_display: clean_display_text(source_zh).into(),
                 vi: cur_vi.clone().into(),
                 vi_display: clean_display_text(cur_vi).into(),
                 default_vi: clean_display_text(def_vi).into(),
                 is_custom,
             });
         }
+
+        matched
+    }
+
+    fn refresh_ui(&mut self, ui: &AppWindow, model: &Rc<VecModel<DictRow>>) {
+        let matched = self.build_filtered_rows();
 
         let total_filtered = matched.len();
         let total_pages = total_filtered.div_ceil(DICT_PAGE_SIZE).max(1);
@@ -2204,12 +2229,73 @@ mod tests {
     #[test]
     fn embedded_dictionaries_parse_cleanly() {
         let dict_bytes = EMBED_CORE_FILES.iter().find(|(n, _)| *n == "dictionary_vi.json").unwrap().1;
-        let dict_pairs = parse_flat_json_pairs(&String::from_utf8_lossy(dict_bytes));
-        let cjk_count = dict_pairs.iter().filter(|(k, _)| has_cjk(k)).count();
-        assert!(cjk_count > 6000, "expected >6000 CJK entries, got {cjk_count}");
+        let raw_dict_pairs = parse_flat_json_pairs_raw(&String::from_utf8_lossy(dict_bytes));
+        let bad_dict: Vec<&str> = raw_dict_pairs
+            .iter()
+            .filter(|(k, _)| !has_cjk(k))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert!(bad_dict.is_empty(), "dictionary_vi.json contains non-CJK keys: {bad_dict:?}");
+        assert!(raw_dict_pairs.len() > 6000, "expected >6000 CJK entries, got {}", raw_dict_pairs.len());
+        assert!(raw_dict_pairs.iter().any(|(k, _)| k == "远控PC"));
+        assert!(raw_dict_pairs.iter().any(|(k, _)| k == "电脑正在被远程控制，退出隐私模式请按下：Ctrl+Alt+Shift+Delete"));
 
         let custom_bytes = EMBED_CORE_FILES.iter().find(|(n, _)| *n == "custom_vi.json").unwrap().1;
-        let custom_pairs = parse_flat_json_pairs(&String::from_utf8_lossy(custom_bytes));
-        assert!(!custom_pairs.is_empty());
+        let raw_custom_pairs = parse_flat_json_pairs_raw(&String::from_utf8_lossy(custom_bytes));
+        let bad_custom: Vec<&str> = raw_custom_pairs
+            .iter()
+            .filter(|(k, _)| !has_cjk(k))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert!(bad_custom.is_empty(), "custom_vi.json contains non-CJK keys: {bad_custom:?}");
+        assert!(!raw_custom_pairs.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_cjk_keys_in_parse_serialize_and_upsert() {
+        let dirty = r#"{
+            "手机投屏": "Chiếu màn hình",
+            "Phản chiếu điện thoại": "Chiếu màn hình mới",
+            "25fps": "25fps"
+        }"#;
+        let parsed = parse_flat_json_pairs(dirty);
+        assert_eq!(parsed, vec![("手机投屏".into(), "Chiếu màn hình".into())]);
+
+        let mut map = BTreeMap::new();
+        map.insert("手机投屏".into(), "Chiếu màn hình".into());
+        map.insert("Thay đổi".into(), "Đổi".into());
+        let serialized = serialize_flat_json_map(&map);
+        assert!(serialized.contains("手机投屏"));
+        assert!(!serialized.contains("Thay đổi"));
+
+        let tmp_work = std::env::temp_dir().join(format!("vivo_dict_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_work);
+        let mut mgr = DictManager::load(&tmp_work);
+        let err = mgr.upsert_override("Phản chiếu điện thoại".into(), "Chiếu màn hình".into(), &tmp_work);
+        let _ = fs::remove_dir_all(&tmp_work);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn retranslating_preserves_original_source_zh() {
+        let tmp_work = std::env::temp_dir().join(format!("vivo_retrans_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_work);
+        let _ = fs::create_dir_all(&tmp_work);
+        let ext_file = tmp_work.join("user_custom_vi.json");
+        fs::write(&ext_file, "{\n}\n").unwrap();
+
+        let mut mgr = DictManager::load(&tmp_work);
+        mgr.upsert_override("手机投屏".into(), "Chiếu màn hình v1".into(), &tmp_work).unwrap();
+        mgr.query = "Chiếu màn hình".into();
+        let rows = mgr.build_filtered_rows();
+        let row = rows.iter().find(|r| r.source_zh == "手机投屏").expect("expected 手机投屏 row");
+        assert_eq!(row.vi, "Chiếu màn hình v1");
+
+        // re-translate using immutable row.source_zh
+        mgr.upsert_override(row.source_zh.to_string(), "Chiếu màn hình v2".into(), &tmp_work).unwrap();
+        let saved = fs::read_to_string(&ext_file).unwrap();
+        let _ = fs::remove_dir_all(&tmp_work);
+        assert!(saved.contains("\"手机投屏\": \"Chiếu màn hình v2\""));
+        assert!(!saved.contains("\"Chiếu màn hình v1\""));
     }
 }

@@ -17,7 +17,7 @@ export struct LogEntry {
 }
 
 export struct DictRow {
-    zh: string,
+    source_zh: string,
     zh_display: string,
     vi: string,
     vi_display: string,
@@ -136,7 +136,7 @@ component ActionBtn inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Vivo PCSuite - Việt Hóa Toolkit v1.1.2";
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.2.0";
     icon: @image-url("icons/app.png");
     preferred-width: 980px;
     preferred-height: 620px;
@@ -166,7 +166,7 @@ export component AppWindow inherits Window {
     in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
     in property <bool> is-admin: false;
     in property <string> toolkit-dir: "";
-    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.1.2";
+    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.2.0";
     in-out property <int> download-progress: -1;
     in-out property <bool> is-busy: false;
     in-out property <bool> confirm-clean-visible: false;
@@ -185,7 +185,7 @@ export component AppWindow inherits Window {
     in property <bool> dict-can-next: false;
     in-out property <bool> dict-modal-visible: false;
     in-out property <bool> dict-modal-is-new: false;
-    in-out property <string> dict-edit-zh: "";
+    in-out property <string> dict-edit-source-zh: "";
     in-out property <string> dict-edit-vi: "";
     in-out property <string> dict-edit-default: "";
     in-out property <bool> dict-edit-is-custom: false;
@@ -304,7 +304,7 @@ export component AppWindow inherits Window {
                     padding-top: 8px;
 
                     Text {
-                        text: "Toolkit v1.1.2 • Rust/Slint";
+                        text: "Toolkit v1.2.0 • Rust/Slint";
                         color: #9ca3af;
                         font-size: 12px;
                     }
@@ -666,7 +666,7 @@ export component AppWindow inherits Window {
                                     min-width: 86px;
                                     clicked => {
                                         root.dict-modal-is-new = true;
-                                        root.dict-edit-zh = "";
+                                        root.dict-edit-source-zh = "";
                                         root.dict-edit-vi = "";
                                         root.dict-edit-default = "(Tự thêm mới)";
                                         root.dict-edit-is-custom = false;
@@ -769,7 +769,7 @@ export component AppWindow inherits Window {
                                             min-width: 56px;
                                             clicked => {
                                                 root.dict-modal-is-new = false;
-                                                root.dict-edit-zh = row.zh;
+                                                root.dict-edit-source-zh = row.source_zh;
                                                 root.dict-edit-vi = row.vi;
                                                 root.dict-edit-default = row.default_vi;
                                                 root.dict-edit-is-custom = row.is_custom;
@@ -962,7 +962,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
 
-                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.1.2"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.2.0"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
                         Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
                         Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
 
@@ -1357,7 +1357,7 @@ export component AppWindow inherits Window {
 
         Rectangle {
             width: 520px;
-            height: 270px;
+            height: 300px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: #1c1f26;
@@ -1376,12 +1376,37 @@ export component AppWindow inherits Window {
                     font-weight: 700;
                 }
 
-                Text { text: "Chuỗi gốc (tiếng Trung):"; color: #9ca3af; font-size: 12px; }
-                LineEdit {
-                    text <=> root.dict-edit-zh;
-                    enabled: dict-modal-is-new;
+                Text {
+                    text: dict-modal-is-new ? "Chuỗi gốc (tiếng Trung):" : "Chuỗi gốc tiếng Trung (cố định):";
+                    color: #9ca3af;
+                    font-size: 12px;
+                }
+                if dict-modal-is-new : LineEdit {
+                    text <=> root.dict-edit-source-zh;
                     placeholder-text: "Nhập chuỗi tiếng Trung cần dịch...";
                     font-size: 12.5px;
+                }
+                if !dict-modal-is-new : Rectangle {
+                    min-height: 36px;
+                    background: #13161c;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: #272b33;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        Text {
+                            text: root.dict-edit-source-zh;
+                            color: #e5e7eb;
+                            font-family: "Microsoft YaHei UI";
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
 
                 if !dict-modal-is-new : Text {
@@ -1408,7 +1433,7 @@ export component AppWindow inherits Window {
                             label: "Khôi phục mặc định";
                             style_kind: 2;
                             clicked => {
-                                root.dict-reset-entry(root.dict-edit-zh);
+                                root.dict-reset-entry(root.dict-edit-source-zh);
                                 root.dict-modal-visible = false;
                             }
                         }
@@ -1425,7 +1450,7 @@ export component AppWindow inherits Window {
                             label: "Lưu thay đổi";
                             style_kind: 1;
                             clicked => {
-                                root.dict-save-entry(root.dict-edit-zh, root.dict-edit-vi);
+                                root.dict-save-entry(root.dict-edit-source-zh, root.dict-edit-vi);
                                 root.dict-modal-visible = false;
                             }
                         }

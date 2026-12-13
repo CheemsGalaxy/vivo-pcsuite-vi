@@ -4,7 +4,7 @@
 
 [Tải xuống](#tai-xuong) | [Cách dùng](#cach-dung) | [Xử lý lỗi](#xu-ly-loi) | [Liên hệ](#tac-gia-va-lien-he) | [Ủng hộ](#donate)
 
-Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
+Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), Điều khiển PC từ xa (`vivoControl`) & Chế độ riêng tư (`privacy_screen_i18n.json`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
 
 [Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases) | [Tải trực tiếp bản mới nhất](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe) | [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
@@ -16,17 +16,17 @@
 [![Tải VivoPCSuiteToolkit.exe](https://img.shields.io/badge/T%E1%BA%A3i%20ngay-VivoPCSuiteToolkit.exe%20(M%E1%BB%9Bi%20nh%E1%BA%A5t)-0284c7?style=for-the-badge&logo=windows)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)
 
 - Tải trực tiếp 1 file duy nhất: **[VivoPCSuiteToolkit.exe (Bản mới nhất)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)** (hoặc xem tất cả phiên bản tại [GitHub Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases)).
-- Không cần giải nén, không cần cài Node.js hay file `.bat` đi kèm.
+- Không cần giải nén, không cần cài Node.js, Visual C++ Redistributable hay file `.bat` đi kèm.
 
 Yêu cầu:
 
-- Windows 10 hoặc Windows 11 (tự động dò thư mục cài vivo PC Suite từ Registry, mặc định `C:\Program Files (x86)\pcsuite`, hoặc tải bộ cài chính chủ ngay trong app).
-- Xác nhận hộp thoại quyền Administrator (UAC) khi mở ứng dụng để app có quyền ghi vào `Program Files (x86)`.
+- Windows 10 (1809+) hoặc Windows 11 (hỗ trợ High-DPI Per-Monitor V2, đường dẫn dài & UTF-8; tự động dò thư mục cài vivo PC Suite từ Registry hoặc tải bộ cài chính chủ ngay trong app).
+- Ứng dụng chạy mặc định ở quyền chuẩn (`asInvoker`), chỉ yêu cầu quyền Administrator khi thực hiện các tác vụ cần ghi vào `Program Files` hoặc cài đặt hệ thống (`VIET_HOA`, `KHOI_PHUC`, `AUTO_UPDATE`, `TASK_AUTO`, `GO_SACH`).
 
 <a name="cach-dung"></a>
 ## Cách dùng nhanh (3 bước)
 
-1. Tải và mở **[VivoPCSuiteToolkit.exe](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)** (nếu Windows SmartScreen hiện cảnh báo, bấm **More info → Run anyway**, rồi chọn **Yes** ở hộp thoại UAC).
+1. Tải và mở **[VivoPCSuiteToolkit.exe](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe)** (nếu Windows SmartScreen hiện cảnh báo, bấm **More info → Run anyway**; khi chạy tác vụ cần ghi vào `Program Files`, bấm đồng ý mở lại với quyền Administrator ở hộp thoại trong app).
 2. Nếu chưa cài vivo PC Suite hoặc đang dùng bản cũ, bấm **Tải về** (`TAI_BAN_MOI`) để tải bộ cài chính chủ từ máy chủ vivo và cài đặt.
 3. Bấm **Chạy ngay** (`VIET_HOA`) hoặc **Chạy nhanh toàn bộ** ở góc trên để sao lưu bản gốc, vá tiếng Việt, dọn cache tạm và tự mở lại vivo PC Suite.
 4. Theo dõi tiến trình trực tiếp tại khung **Console Log** bên dưới (có nút **Sao chép** và **Xuất .txt** để gửi log cho dev khi cần hỗ trợ).
@@ -35,8 +35,8 @@ Yêu cầu:
 
 | Mã tác vụ / Mục | Chức năng |
 |---|---|
-| `VIET_HOA` | Sao lưu bản gốc theo đúng phiên bản, vá tiếng Việt cho `app.asar` và các module Qt (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), dọn cache tạm và mở lại app (giữ nguyên quyền user chuẩn để kéo-thả tệp bình thường). |
-| `KHOI_PHUC` | Khôi phục file gốc từ `_backup\app.asar` và `_backup_mirror` (tự chặn nếu phát hiện bản sao lưu lệch phiên bản PC Suite đang cài). |
+| `VIET_HOA` | Sao lưu bản gốc theo đúng phiên bản, vá tiếng Việt cho `app.asar`, `vivoControl` (Điều khiển PC từ xa & Chế độ riêng tư) và các module Qt (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), dọn cache tạm và mở lại app (giữ nguyên quyền user chuẩn để kéo-thả tệp bình thường). |
+| `KHOI_PHUC` | Khôi phục file gốc từ `_backup\app.asar`, `_backup\vivoControl_app.asar` và `_backup_mirror` (tự chặn nếu phát hiện bản sao lưu lệch phiên bản PC Suite đang cài). |
 | `QUET_CHUOI` | Quét đa tầng các chuỗi UI tiếng Trung mới xuất hiện sau khi app cập nhật và xuất ra `missing_new.json`. |
 | `DON_CACHE` | Xóa `Cache`, `Code Cache`, `GPUCache`, `DawnCache` trong `%AppData%\pcsuite` mà không xóa dữ liệu ghép nối hay database. |
 | `AUTO_UPDATE` | Tắt hoặc bật lại cơ chế tự cập nhật ngầm (`update.exe`, `app-update.yml`). |
@@ -68,7 +68,7 @@ Nếu muốn sao lưu hoặc chia sẻ từ điển cá nhân, bấm **Mở JSON
   2. Thử bấm **Dọn dẹp** (`DON_CACHE`) để xóa cache tạm và mở lại ứng dụng.
   3. Nếu vẫn lỗi, bấm **Gỡ bỏ** (`GO_SACH`) để gỡ sạch toàn bộ bản cũ (khởi động lại máy nếu có báo file đang bị khóa), sau đó cài lại bản mới nhất từ đầu rồi mới chạy **Việt Hóa**.
 - **Mất tiếng Việt sau khi app cập nhật**: bộ cài mới ghi đè `app.asar`. Chỉ cần mở app bấm **Chạy ngay** lại, hoặc dùng **Bật / Tắt Auto-Update** để tắt cập nhật tự động.
-- **Trang Cloud web (`yun.vivo.com.cn`)**: các mục trong Dịch vụ Cloud khác tải trực tiếp từ máy chủ vivo nên vẫn có thể sót một số chuỗi mới khi vivo thay đổi giao diện web. Bạn có thể tự thêm vào `custom_vi.json` hoặc mở Issue kèm ảnh chụp màn hình và file log xuất từ app.
+- **Trang Cloud web (`yun.vivo.com.cn`)**: các mục trong Dịch vụ Cloud khác tải trực tiếp từ máy chủ vivo nên vẫn có thể sót một số chuỗi mới khi vivo thay đổi giao diện web. Bạn có thể tự thêm vào tab **Từ điển cá nhân** (`user_custom_vi.json`) hoặc mở Issue kèm ảnh chụp màn hình và file log xuất từ app.
 - **Sao lưu và đường dẫn dữ liệu**: giữ nguyên bản sao lưu gốc trong `C:\Program Files (x86)\pcsuite\_backup\` và `_backup_mirror\`, không đổi đường dẫn thư mục hệ thống `Documents\vivo办公套件`, và kiểm tra cú pháp JS trước khi ghi đè.
 
 <a name="tac-gia-va-lien-he"></a>
