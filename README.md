@@ -2,6 +2,13 @@
 
 ![vivo PC Suite Vietnamese Patcher](assets/banner.png)
 
+[![Release](https://img.shields.io/github/v/release/CheemsGalaxy/vivo-pcsuite-vi?style=flat-square&color=0284c7&label=Release)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/CheemsGalaxy/vivo-pcsuite-vi/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases)
+[![Stars](https://img.shields.io/github/stars/CheemsGalaxy/vivo-pcsuite-vi?style=flat-square&color=eab308)](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/stargazers)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)
+![Stack](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Slint-f97316?style=flat-square&logo=rust&logoColor=white)
+[![License](https://img.shields.io/github/license/CheemsGalaxy/vivo-pcsuite-vi?style=flat-square&color=64748b)](LICENSE)
+
 [Tải xuống](#tai-xuong) | [Cách dùng](#cach-dung) | [Xử lý lỗi](#xu-ly-loi) | [Liên hệ](#tac-gia-va-lien-he) | [Ủng hộ](#donate)
 
 Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), Điều khiển PC từ xa (`vivoControl`) & Chế độ riêng tư (`privacy_screen_i18n.json`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
