@@ -179,34 +179,113 @@ const missingUi = new Map();
 const missingTpl = new Map();
 let runtimeCoveredCount = 0;
 
-// 2. Audit official locales-zh_CN.js & locales/zh_CN/framework.json (Webpack 4 & 5)
+// 2. Audit official locales-zh_CN.js & locales/zh_CN/framework.json (Webpack 4/5 & v7.2+ split bundles)
+function parseWebpackModulesFromCode(src) {
+  const chunkMatch = src.match(/\b(?:self|window|this)\.(webpackChunk[\w$]*)\s*=/);
+  const chunkVar = chunkMatch ? chunkMatch[1] : 'webpackJsonp';
+  const sandbox = { [chunkVar]: [] };
+  sandbox.this = sandbox;
+  sandbox.self = sandbox;
+  sandbox.window = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const [[, rawModules]] = sandbox[chunkVar];
+  const modules = {};
+  const idMap = {};
+  for (const [id, fn] of Object.entries(rawModules || {})) {
+    const fnStr = fn.toString();
+    if (fn.length <= 1 && fnStr.includes('JSON.parse(')) {
+      const mod = { exports: {} };
+      fn(mod, mod.exports);
+      modules[id] = mod.exports;
+    } else {
+      const m = fnStr.match(/var\s+[a-zA-Z_$][\w$]*\s*=\s*(\{[^}]+\})/);
+      if (m) {
+        try { Object.assign(idMap, JSON.parse(m[1])); } catch {}
+      }
+    }
+  }
+  return { modules, idMap };
+}
+
+function extractSplitJsonModule(code, id) {
+  const re = new RegExp(`(?:^|[,{])${id}:function\\(([a-zA-Z_$][\\w$]*)\\)\\{\\1\\.exports=JSON\\.parse\\(`);
+  const m = code.match(re);
+  if (!m) return null;
+  const qStart = m.index + m[0].length;
+  const q = code[qStart];
+  if (q !== '\'' && q !== '"') return null;
+  let j = qStart + 1;
+  while (j < code.length) {
+    if (code[j] === '\\') { j += 2; continue; }
+    if (code[j] === q) break;
+    j++;
+  }
+  if (j >= code.length) return null;
+  return JSON.parse(vm.runInNewContext(code.slice(qStart, j + 1)));
+}
+
+const viLocaleKeys = new Set();
+const viLocSrc = readAsarFile(relFromRenderer('locales-vi_VN.js'));
 const zhLocSrc = readAsarFile(relFromRenderer('locales-zh_CN.js'));
 if (zhLocSrc) {
   try {
-    const chunkMatch = zhLocSrc.match(/\b(?:self|window|this)\.(webpackChunk[\w$]*)\s*=/);
-    const chunkVar = chunkMatch ? chunkMatch[1] : 'webpackJsonp';
-    const sandbox = { [chunkVar]: [] };
-    sandbox.this = sandbox;
-    sandbox.self = sandbox;
-    sandbox.window = sandbox;
-    vm.runInNewContext(zhLocSrc, sandbox);
-    const [[, rawModules]] = sandbox[chunkVar];
-    for (const [id, fn] of Object.entries(rawModules || {})) {
-      if (fn.length <= 1 && fn.toString().includes('JSON.parse(')) {
-        const mod = { exports: {} };
-        fn(mod, mod.exports);
-        for (const [k, v] of Object.entries(mod.exports || {})) {
-          if (typeof v === 'string' && cjk.test(v) && !isNoise(v)) {
-            const tr = v.trim();
-            if (runtimeCovered.has(tr)) runtimeCoveredCount++;
-            else if (!missingLocale.has(tr)) missingLocale.set(tr, `locales-zh_CN.js:${id}.${k}`);
-          }
+    const zhParsed = parseWebpackModulesFromCode(zhLocSrc);
+    const viParsed = viLocSrc ? parseWebpackModulesFromCode(viLocSrc) : { modules: {}, idMap: {} };
+
+    let zhModules = zhParsed.modules;
+    let viModules = viParsed.modules;
+    if (Object.keys(zhModules).length === 0 && Object.keys(zhParsed.idMap).length > 0) {
+      const rendererPrefix = relFromRenderer('');
+      const bundleCandidates = auditAsar.listAllPaths()
+        .filter(p => p.startsWith(rendererPrefix) && p.endsWith('.js') && !p.includes('locales-') && !p.includes('node_modules/'))
+        .sort((a, b) => (b.includes('child-window') ? 1 : 0) - (a.includes('child-window') ? 1 : 0));
+      zhModules = {};
+      viModules = {};
+      for (const p of bundleCandidates) {
+        const src = readAsarFile(p);
+        if (!src || !src.includes('exports=JSON.parse(')) continue;
+        for (const vid of Object.values(viParsed.idMap)) {
+          if (viModules[vid]) continue;
+          const obj = extractSplitJsonModule(src, vid);
+          if (obj) viModules[vid] = obj;
+        }
+        for (const zid of Object.values(zhParsed.idMap)) {
+          if (zhModules[zid]) continue;
+          const obj = extractSplitJsonModule(src, zid);
+          if (obj) zhModules[zid] = obj;
+        }
+        if (Object.keys(zhModules).length >= Object.keys(zhParsed.idMap).length) break;
+      }
+    }
+
+    for (const obj of Object.values(viModules)) {
+      for (const [k, v] of Object.entries(obj || {})) {
+        if (typeof v === 'string' && v.trim()) viLocaleKeys.add(k);
+      }
+    }
+
+    for (const [id, obj] of Object.entries(zhModules)) {
+      for (const [k, v] of Object.entries(obj || {})) {
+        if (typeof v === 'string' && cjk.test(v) && !isNoise(v)) {
+          const tr = v.trim();
+          if (viLocaleKeys.has(k) || runtimeCovered.has(tr)) runtimeCoveredCount++;
+          else if (!missingLocale.has(tr)) missingLocale.set(tr, `locales-zh_CN.js:${id}.${k}`);
         }
       }
     }
   } catch (e) {
     console.log('[WARN] Khong the doc locales-zh_CN.js:', e.message);
   }
+}
+
+const viFwSrc = readAsarFile(relFromRenderer('locales/vi_VN/framework.json'));
+const viFwKeys = new Set();
+if (viFwSrc) {
+  try {
+    for (const [k, v] of Object.entries(JSON.parse(viFwSrc))) {
+      if (typeof v === 'string' && v.trim()) viFwKeys.add(k);
+    }
+  } catch {}
 }
 
 const fwSrc = readAsarFile(relFromRenderer('locales/zh_CN/framework.json'));
@@ -216,7 +295,7 @@ if (fwSrc) {
     for (const [k, v] of Object.entries(fw)) {
       if (typeof v === 'string' && cjk.test(v) && !isNoise(v)) {
         const tr = v.trim();
-        if (runtimeCovered.has(tr)) runtimeCoveredCount++;
+        if (viFwKeys.has(k) || runtimeCovered.has(tr)) runtimeCoveredCount++;
         else if (!missingLocale.has(tr)) missingLocale.set(tr, `framework.json:${k}`);
       }
     }
@@ -278,8 +357,30 @@ function walk(n, p = '') {
 walk(hdr);
 fsCloseAudit();
 
-// 4. Check Qt mirror binaries & vivoControl Remote Control PC modules
-for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
+// 4. Check Qt mirror binaries (dynamic discovery) & vivoControl Remote Control PC modules
+function discoverQtTranslationBinaries(rootDir) {
+  const candidates = [];
+  const tNeedle = Buffer.from('translations', 'utf16le').swap16();
+  const viNeedle = Buffer.from('vi-VN.qm', 'utf16le').swap16();
+  const zhNeedle = Buffer.from('zh-CN.qm', 'utf16le').swap16();
+  for (const sub of ['vivoScreen', 'vivoCamera']) {
+    const dir = path.join(rootDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isFile() || !/\.(?:exe|dll)$/i.test(ent.name)) continue;
+      const rel = path.join(sub, ent.name);
+      try {
+        const b = fs.readFileSync(path.join(rootDir, rel));
+        if (b.includes(tNeedle) && b.includes(viNeedle) && b.includes(zhNeedle)) {
+          candidates.push(rel);
+        }
+      } catch {}
+    }
+  }
+  return candidates;
+}
+
+for (const rel of discoverQtTranslationBinaries(installDir)) {
   const full = path.join(installDir, rel);
   const bak = path.join(installDir, '_backup_mirror', path.basename(rel));
   if (!fs.existsSync(full)) continue;

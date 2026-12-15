@@ -4,6 +4,108 @@ const vm = require('vm');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
+const TESTED_MAX_VERSION = '7.2.1';
+
+function isVersionNewer(curVer, testedVer) {
+  const parse = (v) => String(v || '').split('.').map(n => parseInt(n, 10)).filter(n => !Number.isNaN(n));
+  const a = parse(curVer), b = parse(testedVer);
+  if (!a.length || !b.length) return false;
+  for (let idx = 0; idx < Math.max(a.length, b.length); idx++) {
+    const x = a[idx] || 0, y = b[idx] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+function verifyAllJsonParseLiterals(code, relPath) {
+  const len = code.length;
+  let i = 0, prevToken = '', checked = 0;
+  const regexAllowedBefore = new Set([
+    '', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '\n',
+    '+', '-', '*', '/', '%', '^', '~', '<', '>',
+    'return', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'throw', 'new', 'else', 'do', 'yield', 'await'
+  ]);
+  while (i < len) {
+    const ch = code[i];
+    if (ch === '/' && code[i + 1] === '/') { i += 2; while (i < len && code[i] !== '\n') i++; continue; }
+    if (ch === '/' && code[i + 1] === '*') { i += 2; while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++; i += 2; continue; }
+    if (ch === '/' && regexAllowedBefore.has(prevToken)) {
+      i++; let inClass = false;
+      while (i < len) {
+        const c = code[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { i++; break; }
+        else if (c === '\n') break;
+        i++;
+      }
+      while (i < len && /[a-zA-Z]/.test(code[i])) i++;
+      prevToken = 'R';
+      continue;
+    }
+    if (ch === '`') {
+      i++;
+      while (i < len) {
+        const c = code[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === '$' && code[i + 1] === '{') {
+          i += 2; let depth = 1;
+          while (i < len && depth > 0) {
+            const tc = code[i];
+            if (tc === '\\') { i += 2; continue; }
+            if (tc === '{') depth++;
+            else if (tc === '}') depth--;
+            else if (tc === '"' || tc === "'") {
+              const q = tc; i++;
+              while (i < len) { if (code[i] === '\\') { i += 2; continue; } if (code[i] === q) { i++; break; } i++; }
+              continue;
+            }
+            i++;
+          }
+          continue;
+        }
+        if (c === '`') { i++; break; }
+        i++;
+      }
+      prevToken = 'S';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch, start = i; i++;
+      while (i < len) {
+        const c = code[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === q) { i++; break; }
+        i++;
+      }
+      const ctxBefore = code.slice(Math.max(0, start - 20), start);
+      const ctxAfter = code.slice(i, Math.min(len, i + 10));
+      if (/\bJSON\.parse\(\s*$/.test(ctxBefore) && /^\s*[),]/.test(ctxAfter)) {
+        const lit = code.slice(start, i);
+        try {
+          const decodedJson = vm.runInNewContext(lit);
+          JSON.parse(decodedJson);
+          checked++;
+        } catch (e) {
+          throw new Error(`Post-patch JSON.parse validation failed in ${relPath} at offset ${start}: ${e.message}`);
+        }
+      }
+      prevToken = 'S';
+      continue;
+    }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      let id = ch; i++;
+      while (i < len && /[a-zA-Z0-9_$]/.test(code[i])) { id += code[i]; i++; }
+      prevToken = id;
+      continue;
+    }
+    if (!/\s/.test(ch)) prevToken = ch;
+    i++;
+  }
+  return checked;
+}
+
 const args = process.argv.slice(2);
 const defaultInstallDir = path.join(process.env['ProgramFiles(x86)'] || process.env.ProgramFiles || process.env['ProgramFiles(Arm)'] || 'C:\\Program Files (x86)', 'pcsuite');
 const installDir = args[0] || defaultInstallDir;
@@ -404,6 +506,10 @@ const currentAppVersion = (() => {
   try { return curPkgBuf ? (JSON.parse(curPkgBuf.toString('utf8')).version || 'unknown') : 'unknown'; }
   catch { return 'unknown'; }
 })();
+if (currentAppVersion !== 'unknown' && isVersionNewer(currentAppVersion, TESTED_MAX_VERSION)) {
+  console.warn(`[WARN] Phien ban vivo PC Suite v${currentAppVersion} moi hon ban da kiem thu (v${TESTED_MAX_VERSION}). Bo va se kiem tra chat che cau truc va bao cao neu co thay doi.`);
+}
+const moduleReport = [];
 
 // 3. Patch webpack locales-zh_CN.js dynamically (supports Webpack 4 & Webpack 5)
 function loadWebpackLocale(code) {
@@ -436,68 +542,168 @@ const zhLocPath = relFromRenderer('locales-zh_CN.js');
 const viLocPath = relFromRenderer('locales-vi_VN.js');
 const zhLocBuf = readAsarFile(zhLocPath);
 const viLocBuf = readAsarFile(viLocPath);
+const splitLocaleReplacements = [];
+let totalLocaleKeysPatched = 0;
+
+function translateLocaleObj(zObj, allViByKey, counters) {
+  const outObj = {};
+  for (const [k, zVal] of Object.entries(zObj || {})) {
+    counters.locTotal++;
+    const viVal = allViByKey[k];
+    const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
+    const vNfc = typeof viVal === 'string' ? viVal.normalize('NFC') : '';
+    if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
+      outObj[k] = customDict[zNfc];
+      counters.locFromDict++;
+    } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
+      outObj[k] = customDict[vNfc];
+      counters.locFromDict++;
+    } else if (viVal) {
+      outObj[k] = viVal;
+      if (typeof zVal === 'string' && !fullMap.has(zVal)) fullMap.set(zVal, viVal);
+      counters.locFromVi++;
+    } else if (typeof zVal === 'string' && fullMap.has(zVal)) {
+      outObj[k] = fullMap.get(zVal);
+      counters.locFromDict++;
+    } else if (typeof zVal === 'string' && fullMap.has(zVal.trim())) {
+      outObj[k] = fullMap.get(zVal.trim());
+      counters.locFromDict++;
+    } else {
+      outObj[k] = zVal;
+      counters.locFallback++;
+    }
+  }
+  return outObj;
+}
+
+function extractContextIdMap(rawFns) {
+  const merged = {};
+  for (const fnSrc of Object.values(rawFns || {})) {
+    const m = fnSrc.match(/var\s+[a-zA-Z_$][\w$]*\s*=\s*(\{[^}]+\})/);
+    if (!m) continue;
+    try {
+      Object.assign(merged, JSON.parse(m[1]));
+    } catch {}
+  }
+  return merged;
+}
+
+function extractJsonParseModuleLit(code, id) {
+  const re = new RegExp(`(?:^|[,{])${id}:function\\(([a-zA-Z_$][\\w$]*)\\)\\{\\1\\.exports=JSON\\.parse\\(`);
+  const m = code.match(re);
+  if (!m) return null;
+  const qStart = m.index + m[0].length;
+  const q = code[qStart];
+  if (q !== '\'' && q !== '"') return null;
+  let j = qStart + 1;
+  while (j < code.length) {
+    if (code[j] === '\\') { j += 2; continue; }
+    if (code[j] === q) break;
+    j++;
+  }
+  if (j >= code.length) return null;
+  const lit = code.slice(qStart, j + 1);
+  const jsonStr = vm.runInNewContext(lit);
+  return { lit, obj: JSON.parse(jsonStr) };
+}
+
 if (zhLocBuf && viLocBuf) {
   try {
     const zhLoc = loadWebpackLocale(zhLocBuf.toString('utf8'));
     const viLoc = loadWebpackLocale(viLocBuf.toString('utf8'));
+    const counters = { locTotal: 0, locFromVi: 0, locFromDict: 0, locFallback: 0 };
 
-    const allViByKey = {};
-    for (const obj of Object.values(viLoc.modules)) {
-      for (const [k, v] of Object.entries(obj || {})) {
-        if (v) allViByKey[k] = v;
-      }
-    }
-
-    let locTotal = 0, locFromVi = 0, locFromDict = 0, locFallback = 0;
-    const patchedModsCode = [];
-
-    for (const [zId, zObj] of Object.entries(zhLoc.modules)) {
-      const outObj = {};
-      for (const [k, zVal] of Object.entries(zObj)) {
-        locTotal++;
-        const viVal = allViByKey[k];
-        const zNfc = typeof zVal === 'string' ? zVal.normalize('NFC') : '';
-        const vNfc = typeof viVal === 'string' ? viVal.normalize('NFC') : '';
-        if (zNfc && Object.prototype.hasOwnProperty.call(customDict, zNfc)) {
-          outObj[k] = customDict[zNfc];
-          locFromDict++;
-        } else if (vNfc && Object.prototype.hasOwnProperty.call(customDict, vNfc)) {
-          outObj[k] = customDict[vNfc];
-          locFromDict++;
-        } else if (viVal) {
-          outObj[k] = viVal;
-          if (typeof zVal === 'string' && !fullMap.has(zVal)) fullMap.set(zVal, viVal);
-          locFromVi++;
-        } else if (typeof zVal === 'string' && fullMap.has(zVal)) {
-          outObj[k] = fullMap.get(zVal);
-          locFromDict++;
-        } else if (typeof zVal === 'string' && fullMap.has(zVal.trim())) {
-          outObj[k] = fullMap.get(zVal.trim());
-          locFromDict++;
-        } else {
-          outObj[k] = zVal;
-          locFallback++;
+    if (Object.keys(zhLoc.modules).length > 0) {
+      const allViByKey = {};
+      for (const obj of Object.values(viLoc.modules)) {
+        for (const [k, v] of Object.entries(obj || {})) {
+          if (v) allViByKey[k] = v;
         }
       }
-      const jsonLit = JSON.stringify(JSON.stringify(outObj));
-      patchedModsCode.push(`${zId}:function(e){e.exports=JSON.parse(${jsonLit})}`);
-    }
 
-    // preserve non-JSON webpack context modules verbatim
-    for (const [id, fnSrc] of Object.entries(zhLoc.rawFns)) {
-      if (!Object.prototype.hasOwnProperty.call(zhLoc.modules, id)) {
-        patchedModsCode.push(`${id}:${fnSrc}`);
+      const patchedModsCode = [];
+      for (const [zId, zObj] of Object.entries(zhLoc.modules)) {
+        const outObj = translateLocaleObj(zObj, allViByKey, counters);
+        const jsonLit = JSON.stringify(JSON.stringify(outObj));
+        patchedModsCode.push(`${zId}:function(e){e.exports=JSON.parse(${jsonLit})}`);
       }
-    }
 
-    const hostObj = zhLoc.isWp5 ? 'self' : 'this';
-    const outJs = `(${hostObj}.${zhLoc.chunkVar}=${hostObj}.${zhLoc.chunkVar}||[]).push([${JSON.stringify(zhLoc.chunkIds)},{${patchedModsCode.join(',')}}]);`;
-    new vm.Script(outJs);
-    replacements.set(zhLocPath, Buffer.from(outJs, 'utf8'));
-    console.log(`[OK] ${path.posix.basename(zhLocPath)}: ${locTotal} khoa (vi_VN goc: ${locFromVi}, tu dien: ${locFromDict}, chua dich: ${locFallback})`);
+      // preserve non-JSON webpack context modules verbatim
+      for (const [id, fnSrc] of Object.entries(zhLoc.rawFns)) {
+        if (!Object.prototype.hasOwnProperty.call(zhLoc.modules, id)) {
+          patchedModsCode.push(`${id}:${fnSrc}`);
+        }
+      }
+
+      const hostObj = zhLoc.isWp5 ? 'self' : 'this';
+      const outJs = `(${hostObj}.${zhLoc.chunkVar}=${hostObj}.${zhLoc.chunkVar}||[]).push([${JSON.stringify(zhLoc.chunkIds)},{${patchedModsCode.join(',')}}]);`;
+      new vm.Script(outJs);
+      replacements.set(zhLocPath, Buffer.from(outJs, 'utf8'));
+      totalLocaleKeysPatched = counters.locTotal;
+      console.log(`[OK] ${path.posix.basename(zhLocPath)}: ${counters.locTotal} khoa (vi_VN goc: ${counters.locFromVi}, tu dien: ${counters.locFromDict}, chua dich: ${counters.locFallback})`);
+    } else {
+      // v7.2.1+ splits locale JSON modules out of locales-zh_CN.js into shared webpack entry bundles
+      const zhIdMap = extractContextIdMap(zhLoc.rawFns);
+      const viIdMap = extractContextIdMap(viLoc.rawFns);
+      const candidateBundles = allFiles
+        .filter(f =>
+          !f.node.unpacked &&
+          f.path.startsWith(`${rendererDir}/`) &&
+          f.path.endsWith('.js') &&
+          !f.path.includes('locales-') &&
+          !f.path.includes('node_modules/')
+        )
+        .sort((a, b) => (b.path.includes('child-window') ? 1 : 0) - (a.path.includes('child-window') ? 1 : 0));
+
+      const allViByKey = {};
+      const zhExtracted = [];
+      const viIds = Object.values(viIdMap);
+      const zhEntries = Object.entries(zhIdMap);
+      const seenZhIds = new Set();
+
+      for (const f of candidateBundles) {
+        const src = readAsarFile(f.path).toString('utf8');
+        if (!src.includes('exports=JSON.parse(')) continue;
+        for (const vid of viIds) {
+          const ex = extractJsonParseModuleLit(src, vid);
+          if (ex && ex.obj) {
+            for (const [k, v] of Object.entries(ex.obj)) {
+              if (v) allViByKey[k] = v;
+            }
+          }
+        }
+        for (const [name, zid] of zhEntries) {
+          if (seenZhIds.has(zid)) continue;
+          const ex = extractJsonParseModuleLit(src, zid);
+          if (ex && ex.obj) {
+            seenZhIds.add(zid);
+            zhExtracted.push({ name, zid, lit: ex.lit, obj: ex.obj });
+          }
+        }
+        if (seenZhIds.size === zhEntries.length && Object.keys(allViByKey).length > 0) break;
+      }
+
+      for (const item of zhExtracted) {
+        if (Object.keys(item.obj).length === 0) continue;
+        const outObj = translateLocaleObj(item.obj, allViByKey, counters);
+        const newLit = JSON.stringify(JSON.stringify(outObj));
+        JSON.parse(vm.runInNewContext(newLit));
+        splitLocaleReplacements.push({
+          from: `JSON.parse(${item.lit})`,
+          to: `JSON.parse(${newLit})`
+        });
+      }
+      totalLocaleKeysPatched = counters.locTotal;
+      console.log(`[OK] Split webpack locales (v7.2+): ${counters.locTotal} khoa (vi_VN goc: ${counters.locFromVi}, tu dien: ${counters.locFromDict}, chua dich: ${counters.locFallback})`);
+    }
   } catch (e) {
     console.warn(`[WARN] Bo qua webpack locale chunk (${e.message}), chuyen sang va tinh/runtime.`);
   }
+}
+
+if (zhLocBuf && totalLocaleKeysPatched < 500) {
+  console.error(`[ERROR] Phat hien thay doi cau truc dong goi (chi tim thay ${totalLocaleKeysPatched} khoa locale < 500). Da huy va de bao ve giao dien goc — can cap nhat Toolkit!`);
+  process.exit(1);
 }
 
 // 4. Patch locales/zh_CN/framework.json
@@ -909,6 +1115,7 @@ function patchJsCode(code) {
   const len = code.length;
   let i = 0, prevToken = '', lastEmit = 0, replacedCount = 0;
   const parts = [];
+  const jsonGuards = [];
   const regexAllowedBefore = new Set([
     '', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '\n',
     '+', '-', '*', '/', '%', '^', '~', '<', '>',
@@ -981,8 +1188,14 @@ function patchJsCode(code) {
         if (c === quote) { i++; break; }
         raw += c; i++;
       }
-      if (cjkRe.test(raw) || uEscCjkRe.test(raw)) {
-        const ctxBefore = code.slice(Math.max(0, start - 30), start);
+      const ctxBefore = code.slice(Math.max(0, start - 30), start);
+      // guard JSON.parse string literals from downstream regex passes
+      if (/JSON\.parse\(\s*$/.test(ctxBefore)) {
+        const guardIdx = jsonGuards.length;
+        jsonGuards.push(code.slice(start, i));
+        parts.push(code.slice(lastEmit, start), `__VIVO_JSON_PARSE_GUARD_${guardIdx}__`);
+        lastEmit = i;
+      } else if (cjkRe.test(raw) || uEscCjkRe.test(raw)) {
         const ctxAfter = code.slice(i, Math.min(len, i + 10));
         if (!unsafeBeforeRe.test(ctxBefore) && !unsafeAfterRe.test(ctxAfter)) {
           const decoded = decodeJsString(raw);
@@ -1006,7 +1219,7 @@ function patchJsCode(code) {
     i++;
   }
 
-  let out = replacedCount === 0 ? code : parts.join('') + code.slice(lastEmit);
+  let out = (replacedCount === 0 && jsonGuards.length === 0) ? code : parts.join('') + code.slice(lastEmit);
 
   // second pass on direct UI call/property literals & concatenated Vue text fragments
   const uiLitRe = /(_v\(|title:|label:|placeholder:|defaultHeader:|defaultDesc:|desc:|description:|explain:|linkTitle:|subTitle:|tips?:|content:|message:|msg:|confirmButtonText:|cancelButtonText:|okText:|cancelText:|emptyText:|tooltip:|\?\s*|:\s*|\+\s*)(['"])((?:\\.|(?!\2).)*?)\2/g;
@@ -1298,6 +1511,16 @@ function patchJsCode(code) {
     if (out !== beforeCal) replacedCount++;
   }
 
+  if (jsonGuards.length > 0) {
+    let restoredCount = 0;
+    out = out.replace(/__VIVO_JSON_PARSE_GUARD_(\d+)__/g, (_, idx) => {
+      restoredCount++;
+      return jsonGuards[Number(idx)];
+    });
+    if (restoredCount !== jsonGuards.length) {
+      throw new Error(`JSON guard mismatch: expected ${jsonGuards.length}, restored ${restoredCount}`);
+    }
+  }
   return { code: out, replacedCount };
 }
 
@@ -1362,16 +1585,29 @@ for (const { path: p, node } of allFiles) {
       stringsReplaced++;
       continue;
     }
-    const code = readAsarFile(p).toString('utf8');
+    let code = readAsarFile(p).toString('utf8');
+    let splitReplacedCount = 0;
+    if (splitLocaleReplacements.length > 0 && code.includes('JSON.parse(')) {
+      for (const rep of splitLocaleReplacements) {
+        if (code.includes(rep.from)) {
+          code = code.split(rep.from).join(rep.to);
+          splitReplacedCount++;
+        }
+      }
+    }
     const hasViRefine = code.includes('Thay đổi') || code.includes('Ghi chú Origin') || code.includes('Trình ghi âm') || code.includes('Chia sẻ máy ảnh') || code.includes('Phản chiếu điện thoại') || code.includes('Đã xóa gần đây') || code.includes('Đã xoá gần đây') || code.includes('Chặn làm phiền') || code.includes('Ba mươi') || code.includes('lfestival') || code.includes('getWorkOrFreeDay(');
-    if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine) continue;
+    if (!cjkRe.test(code) && !uEscCjkRe.test(code) && !hasViRefine && splitReplacedCount === 0) continue;
     const { code: patched, replacedCount } = patchJsCode(code);
+    const totalReplaced = replacedCount + splitReplacedCount;
 
-    if (replacedCount > 0) {
+    if (totalReplaced > 0) {
       new vm.Script(patched);
+      if (patched.includes('JSON.parse(')) {
+        verifyAllJsonParseLiterals(patched, p);
+      }
       replacements.set(p, Buffer.from(patched, 'utf8'));
       filesPatched++;
-      stringsReplaced += replacedCount;
+      stringsReplaced += totalReplaced;
     }
   }
 }
@@ -1471,6 +1707,11 @@ fs.closeSync(outFd);
 fs.closeSync(inFd);
 
 console.log(`[OK] Da dong goi xong file tam: ${tempOutPath} (${(fs.statSync(tempOutPath).size / 1024 / 1024).toFixed(2)} MB)`);
+moduleReport.push({
+  module: 'Core Electron UI (app.asar)',
+  status: 'OK',
+  detail: `${totalLocaleKeysPatched} khoa locale, ${filesPatched} file`
+});
 
 // 9. Patch embedded Qt vi-VN.qm (with polished strings) in vivoScreen / PCMode / vCamera_core
 const MIRROR_POLISH_MAP = {
@@ -1696,15 +1937,45 @@ function patchQtBinaryInPlace(relPath) {
   fs.writeFileSync(tmpBin, buf);
   fs.renameSync(tmpBin, fullPath);
   meta[baseName] = {
+    relPath,
     appVersion: currentAppVersion,
     peIdentity: curPeId
   };
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
   console.log(`[OK] Da va Qt vi-VN.qm: ${relPath} (tinh chinh ${polishedCount} chuoi)`);
+  moduleReport.push({ module: `Qt (${relPath})`, status: 'OK', detail: `tinh chinh ${polishedCount} chuoi` });
 }
 
-for (const rel of [path.join('vivoScreen', 'vivoScreen.exe'), path.join('vivoScreen', 'PCMode.exe'), path.join('vivoCamera', 'vCamera_core.dll')]) {
-  try { patchQtBinaryInPlace(rel); } catch (e) { console.warn(`[WARN] Bo qua ${rel}: ${e.message}`); }
+function discoverQtTranslationBinaries(rootDir) {
+  const candidates = [];
+  const tNeedle = Buffer.from('translations', 'utf16le').swap16();
+  const viNeedle = Buffer.from('vi-VN.qm', 'utf16le').swap16();
+  const zhNeedle = Buffer.from('zh-CN.qm', 'utf16le').swap16();
+  for (const sub of ['vivoScreen', 'vivoCamera']) {
+    const dir = path.join(rootDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isFile() || !/\.(?:exe|dll)$/i.test(ent.name)) continue;
+      const rel = path.join(sub, ent.name);
+      try {
+        const b = fs.readFileSync(path.join(rootDir, rel));
+        if (b.includes(tNeedle) && b.includes(viNeedle) && b.includes(zhNeedle)) {
+          candidates.push(rel);
+        }
+      } catch {}
+    }
+  }
+  return candidates;
+}
+
+const qtTargets = discoverQtTranslationBinaries(installDir);
+for (const rel of qtTargets) {
+  try {
+    patchQtBinaryInPlace(rel);
+  } catch (e) {
+    console.warn(`[WARN] Bo qua ${rel}: ${e.message}`);
+    moduleReport.push({ module: `Qt (${rel})`, status: 'WARN', detail: e.message });
+  }
 }
 
 // 10. Patch vivoControl (Remote Control PC / 远控PC) Electron ASAR & Privacy Mode JSON
@@ -1897,6 +2168,9 @@ function patchVivoControlAsar() {
 
       if (changed) {
         new vm.Script(jsCode);
+        if (jsCode.includes('JSON.parse(')) {
+          verifyAllJsonParseLiterals(jsCode, `vivoControl/${rel}`);
+        }
         vcReplacements.set(rel, Buffer.from(jsCode, 'utf8'));
         vcFilesPatched++;
       }
@@ -1968,6 +2242,11 @@ function patchVivoControlAsar() {
     }
     fs.renameSync(vcTmpPath, vcAsarPath);
     console.log(`[OK] Da va vivoControl\\resources\\app.asar (${vcFilesPatched} file, ${vcInlineHits} goi locale, ${vcStaticHits} chuoi JS)`);
+    moduleReport.push({
+      module: 'Remote Control PC (vivoControl)',
+      status: 'OK',
+      detail: `${vcFilesPatched} file, ${vcInlineHits} goi locale, ${vcStaticHits} chuoi JS`
+    });
   } finally {
     fs.closeSync(vcIn.afd);
   }
@@ -2031,8 +2310,20 @@ function patchPrivacyScreenI18n() {
     fs.writeFileSync(tmpPath, nextJson, 'utf8');
     fs.renameSync(tmpPath, fullPath);
     console.log(`[OK] Da va ${rel} (${updated} muc Che do rieng tu)`);
+    moduleReport.push({ module: `Privacy Mode (${rel})`, status: 'OK', detail: `${updated} muc` });
   }
 }
 
-try { patchVivoControlAsar(); } catch (e) { console.warn(`[WARN] Bo qua vivoControl: ${e.message}`); }
-try { patchPrivacyScreenI18n(); } catch (e) { console.warn(`[WARN] Bo qua privacy_screen_i18n.json: ${e.message}`); }
+try { patchVivoControlAsar(); } catch (e) {
+  console.warn(`[WARN] Bo qua vivoControl: ${e.message}`);
+  moduleReport.push({ module: 'Remote Control PC (vivoControl)', status: 'WARN', detail: e.message });
+}
+try { patchPrivacyScreenI18n(); } catch (e) {
+  console.warn(`[WARN] Bo qua privacy_screen_i18n.json: ${e.message}`);
+  moduleReport.push({ module: 'Privacy Mode (privacy_screen_i18n.json)', status: 'WARN', detail: e.message });
+}
+
+console.log(`[INFO] === TONG KET PHAN HE (v${currentAppVersion}) ===`);
+for (const entry of moduleReport) {
+  console.log(`[${entry.status}] ${entry.module}: ${entry.detail}`);
+}

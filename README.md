@@ -11,11 +11,11 @@
 
 [Tải xuống](#tai-xuong) | [Cách dùng](#cach-dung) | [Xử lý lỗi](#xu-ly-loi) | [Liên hệ](#tac-gia-va-lien-he) | [Ủng hộ](#donate)
 
-Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), Điều khiển PC từ xa (`vivoControl`) & Chế độ riêng tư (`privacy_screen_i18n.json`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
+Ứng dụng điều khiển giao diện đồ họa (viết bằng **Rust + Slint**) giúp vá trực tiếp gói ngôn ngữ tiếng Việt cho vivo PC Suite (vivo Office Suite) bản nội địa trên Windows. Bản vá phủ giao diện chính (`app.asar`), cửa sổ phản chiếu màn hình (`vivoScreenUI.dll`, `vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), Điều khiển PC từ xa (`vivoControl`) & Chế độ riêng tư (`privacy_screen_i18n.json`), các trang dịch vụ Cloud (`yun.vivo.com.cn`) và menu chuột phải Windows.
 
 [Releases](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases) | [Tải trực tiếp bản mới nhất](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/releases/latest/download/VivoPCSuiteToolkit.exe) | [Issues](https://github.com/CheemsGalaxy/vivo-pcsuite-vi/issues) | [Discord](https://discord.gg/n7JTT7ssNR) | [YouTube](https://www.youtube.com/@cheemsnogy)
 
-Đã thử nghiệm trên **vivo PC Suite v7.0.6.0** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** (dùng nút **Tải về** ngay trong app) trước khi vá để tránh lỗi tương thích.
+Đã thử nghiệm trên **vivo PC Suite v7.0.6.0 – v7.2.1** (Windows 10/11). **Khuyến nghị cập nhật app lên phiên bản mới nhất hiện tại** (dùng nút **Tải về** ngay trong app) trước khi vá để tránh lỗi tương thích.
 
 <a name="tai-xuong"></a>
 ## Tải xuống
@@ -42,7 +42,7 @@ Yêu cầu:
 
 | Mã tác vụ / Mục | Chức năng |
 |---|---|
-| `VIET_HOA` | Sao lưu bản gốc theo đúng phiên bản, vá tiếng Việt cho `app.asar`, `vivoControl` (Điều khiển PC từ xa & Chế độ riêng tư) và các module Qt (`vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), dọn cache tạm và mở lại app (giữ nguyên quyền user chuẩn để kéo-thả tệp bình thường). |
+| `VIET_HOA` | Sao lưu bản gốc theo đúng phiên bản, vá tiếng Việt cho `app.asar`, `vivoControl` (Điều khiển PC từ xa & Chế độ riêng tư) và các module Qt tự động nhận diện (`vivoScreenUI.dll`, `vivoScreen.exe`, `PCMode.exe`, `vCamera_core.dll`), dọn cache tạm và mở lại app (giữ nguyên quyền user chuẩn để kéo-thả tệp bình thường). |
 | `KHOI_PHUC` | Khôi phục file gốc từ `_backup\app.asar`, `_backup\vivoControl_app.asar` và `_backup_mirror` (tự chặn nếu phát hiện bản sao lưu lệch phiên bản PC Suite đang cài). |
 | `QUET_CHUOI` | Quét đa tầng các chuỗi UI tiếng Trung mới xuất hiện sau khi app cập nhật và xuất ra `missing_new.json`. |
 | `DON_CACHE` | Xóa `Cache`, `Code Cache`, `GPUCache`, `DawnCache` trong `%AppData%\pcsuite` mà không xóa dữ liệu ghép nối hay database. |

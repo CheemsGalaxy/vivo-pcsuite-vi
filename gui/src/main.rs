@@ -1225,6 +1225,7 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
             for (src_name, rel_dst) in [
                 ("vivoScreen.exe", Path::new("vivoScreen").join("vivoScreen.exe")),
                 ("PCMode.exe", Path::new("vivoScreen").join("PCMode.exe")),
+                ("vivoScreenUI.dll", Path::new("vivoScreen").join("vivoScreenUI.dll")),
                 ("vCamera_core.dll", Path::new("vivoCamera").join("vCamera_core.dll")),
                 ("privacy_screen_i18n.json", Path::new("vivoControl").join("depends").join("x64").join("privacy_screen_i18n.json")),
                 ("privacy_screen_i18n_x32.json", Path::new("vivoControl").join("depends").join("x32").join("privacy_screen_i18n.json")),
@@ -1232,6 +1233,23 @@ fn execute_task(action: &str, work_dir: &Path, install_dir: &Path, weak: &Weak<A
                 let s = mirror_bak.join(src_name);
                 if s.exists() {
                     let _ = fs::copy(&s, install_dir.join(rel_dst));
+                }
+            }
+            if let Ok(meta_str) = fs::read_to_string(mirror_bak.join("mirror_meta.json")) {
+                let mut rest = meta_str.as_str();
+                while let Some(rel) = extract_json_string(rest, "\"relPath\"") {
+                    let unescaped = rel.replace("\\\\", "\\");
+                    if let Some(fname) = Path::new(&unescaped).file_name() {
+                        let s = mirror_bak.join(fname);
+                        if s.exists() {
+                            let _ = fs::copy(&s, install_dir.join(&unescaped));
+                        }
+                    }
+                    if let Some(pos) = rest.find("\"relPath\"") {
+                        rest = &rest[pos + 9..];
+                    } else {
+                        break;
+                    }
                 }
             }
             clear_ui_cache(weak, store);

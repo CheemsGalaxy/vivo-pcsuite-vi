@@ -6264,5 +6264,14 @@
   "复制ID": "Sao chép ID",
   "临时密码": "Mật khẩu tạm thời",
   "更新密码": "Đổi mật khẩu",
-  "vivo远控PC": "vivo Điều khiển PC từ xa"
+  "vivo远控PC": "vivo Điều khiển PC từ xa",
+  "收藏": "Yêu thích",
+  "取消收藏": "Bỏ yêu thích",
+  "导出失败，请稍后重试": "Xuất thất bại, vui lòng thử lại sau",
+  "导出预览": "Xem trước khi xuất",
+  "确认导出": "Xác nhận xuất",
+  "渲染效果": "Xem trước hiển thị",
+  "Markdown源码": "Mã nguồn Markdown",
+  "一键复制": "Sao chép nhanh",
+  "导入 MD": "Nhập MD"
 }
