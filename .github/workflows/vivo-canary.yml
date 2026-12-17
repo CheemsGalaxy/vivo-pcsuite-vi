@@ -41,15 +41,29 @@ jobs:
           $url = [regex]::Match($yml, '(?m)^\s*url:\s*"?([^"\r\n]+)"?').Groups[1].Value.Trim()
           $sha = [regex]::Match($yml, '(?m)^\s*sha512:\s*"?([^"\r\n]+)"?').Groups[1].Value.Trim()
 
+          function Compare-VersionIsNewer([string]$Cur, [string]$Tested) {
+            $a = @($Cur -split '\.' | ForEach-Object { $v = 0; if ([int]::TryParse($_, [ref]$v)) { $v } })
+            $b = @($Tested -split '\.' | ForEach-Object { $v = 0; if ([int]::TryParse($_, [ref]$v)) { $v } })
+            if ($a.Count -eq 0 -or $b.Count -eq 0) { return $false }
+            $max = [Math]::Max($a.Count, $b.Count)
+            for ($i = 0; $i -lt $max; $i++) {
+              $x = if ($i -lt $a.Count) { $a[$i] } else { 0 }
+              $y = if ($i -lt $b.Count) { $b[$i] } else { 0 }
+              if ($x -ne $y) { return $x -gt $y }
+            }
+            return $false
+          }
+
           $force = "${{ github.event.inputs.force_download }}" -eq "true"
-          $shouldTest = $force -or ($ver -ne $tested)
+          $isNewer = Compare-VersionIsNewer $ver $tested
+          $shouldTest = $force -or $isNewer
 
           "tested=$tested" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "url=$url" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sha512=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "should_test=$($shouldTest.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Tested: v$tested | Upstream: v$ver | Run canary: $shouldTest"
+          Write-Host "Tested: v$tested | Upstream: v$ver | IsNewer: $isNewer | Run canary: $shouldTest"
 
       - name: Download, extract, and test patch_engine & audit_engine
         if: steps.check_manifest.outputs.should_test == 'true'
@@ -60,68 +74,86 @@ jobs:
           $ver = "${{ steps.check_manifest.outputs.version }}"
           $url = "${{ steps.check_manifest.outputs.url }}"
           $expectedSha = "${{ steps.check_manifest.outputs.sha512 }}"
-
-          $work = Join-Path $env:RUNNER_TEMP "vivo_canary"
-          New-Item -ItemType Directory -Path $work -Force | Out-Null
-          $setupExe = Join-Path $work "setup.exe"
-
-          Write-Host "[*] Downloading v$ver..."
-          curl.exe -L --retry 3 --retry-delay 2 -s -o $setupExe $url
-          if ($expectedSha) {
-            $st = [System.IO.File]::OpenRead($setupExe)
-            try { $actualSha = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash($st)) } finally { $st.Dispose() }
-            if ($actualSha -ne $expectedSha) { throw "SHA-512 mismatch for v$ver" }
-          }
-
-          $7z = if (Get-Command 7z -ErrorAction SilentlyContinue) { "7z" } else { "C:\Program Files\7-Zip\7z.exe" }
-          $ext1 = Join-Path $work "ext1"
-          & $7z x $setupExe "-o$ext1" -y | Out-Null
-
-          $asarHit = Get-ChildItem -Path $ext1 -Recurse -Filter "app.asar" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "resources" } | Select-Object -First 1
-          if (-not $asarHit) {
-            $inner7z = Get-ChildItem -Path $ext1 -Recurse -Filter "*.7z" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
-            if ($inner7z) {
-              $ext2 = Join-Path $work "ext2"
-              & $7z x $inner7z.FullName "-o$ext2" -y | Out-Null
-              $asarHit = Get-ChildItem -Path $ext2 -Recurse -Filter "app.asar" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "resources" } | Select-Object -First 1
-            }
-          }
-          if (-not $asarHit) { throw "Could not locate resources\app.asar inside installer for v$ver" }
-
-          $sandbox = $asarHit.Directory.Parent.FullName
-          $bakDir = Join-Path $sandbox "_backup"
-          New-Item -ItemType Directory -Path $bakDir -Force | Out-Null
-          Copy-Item -LiteralPath $asarHit.FullName -Destination (Join-Path $bakDir "app.asar") -Force
-          @{ appVersion = $ver; updatedAt = (Get-Date -Format "o") } | ConvertTo-Json | Set-Content -Path (Join-Path $bakDir "backup_meta.json") -Encoding UTF8
-
-          $tmpAsar = Join-Path $sandbox "resources\app.asar.tmp"
-          $patchLog = & node core/patch_engine.js $sandbox $tmpAsar 2>&1 | Out-String
-          $patchRc = $LASTEXITCODE
-          if ($patchRc -eq 0 -and (Test-Path $tmpAsar)) {
-            Move-Item -LiteralPath $tmpAsar -Destination $asarHit.FullName -Force
-          }
-
-          $auditDir = Join-Path $work "audit_out"
-          New-Item -ItemType Directory -Path $auditDir -Force | Out-Null
-          $auditLog = & node core/audit_engine.js $sandbox $auditDir $ver 2>&1 | Out-String
-
-          $reportText = @(
-            "### Patch Engine (exit code: $patchRc)",
-            '```text',
-            $patchLog.Trim(),
-            '```',
-            "",
-            "### Audit Engine",
-            '```text',
-            $auditLog.Trim(),
-            '```'
-          ) -join "`n"
+          $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
           $reportFile = Join-Path $env:RUNNER_TEMP "canary_report.md"
-          Set-Content -Path $reportFile -Value $reportText -Encoding UTF8
+          $patchRc = 1
 
-          "patch_rc=$patchRc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "report_file=$reportFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host $reportText
+          try {
+            $work = Join-Path $env:RUNNER_TEMP "vivo_canary"
+            New-Item -ItemType Directory -Path $work -Force | Out-Null
+            $setupExe = Join-Path $work "setup.exe"
+
+            Write-Host "[*] Downloading v$ver..."
+            curl.exe -L --retry 3 --retry-delay 2 -A $ua -s -o $setupExe $url
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupExe)) {
+              throw "Download failed (curl exit code: $LASTEXITCODE)"
+            }
+            if ($expectedSha) {
+              $st = [System.IO.File]::OpenRead($setupExe)
+              try { $actualSha = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash($st)) } finally { $st.Dispose() }
+              if ($actualSha -ne $expectedSha) { throw "SHA-512 mismatch for v$ver" }
+            }
+
+            $7z = if (Get-Command 7z -ErrorAction SilentlyContinue) { "7z" } else { "C:\Program Files\7-Zip\7z.exe" }
+            $ext1 = Join-Path $work "ext1"
+            New-Item -ItemType Directory -Path $ext1 -Force | Out-Null
+            # split PE overlay using -t# first so embedded NSIS 2.7z archive can be extracted cleanly
+            & $7z x -t# $setupExe "-o$ext1" -y | Out-Null
+
+            $asarHit = Get-ChildItem -Path $ext1 -Recurse -Filter "app.asar" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "resources" } | Select-Object -First 1
+            if (-not $asarHit) {
+              $inner7z = Get-ChildItem -Path $ext1 -Recurse -Filter "*.7z" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+              if ($inner7z) {
+                $ext2 = Join-Path $work "ext2"
+                & $7z x $inner7z.FullName "-o$ext2" -y | Out-Null
+                $asarHit = Get-ChildItem -Path $ext2 -Recurse -Filter "app.asar" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "resources" } | Select-Object -First 1
+              }
+            }
+            if (-not $asarHit) {
+              $ext3 = Join-Path $work "ext3"
+              & $7z x $setupExe "-o$ext3" -y | Out-Null
+              $asarHit = Get-ChildItem -Path $ext3 -Recurse -Filter "app.asar" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "resources" } | Select-Object -First 1
+            }
+            if (-not $asarHit) { throw "Could not locate resources\app.asar inside installer for v$ver" }
+
+            $sandbox = $asarHit.Directory.Parent.FullName
+            $bakDir = Join-Path $sandbox "_backup"
+            New-Item -ItemType Directory -Path $bakDir -Force | Out-Null
+            Copy-Item -LiteralPath $asarHit.FullName -Destination (Join-Path $bakDir "app.asar") -Force
+            @{ appVersion = $ver; updatedAt = (Get-Date -Format "o") } | ConvertTo-Json | Set-Content -Path (Join-Path $bakDir "backup_meta.json") -Encoding UTF8
+
+            $tmpAsar = Join-Path $sandbox "resources\app.asar.tmp"
+            $patchLog = & node core/patch_engine.js $sandbox $tmpAsar 2>&1 | Out-String
+            $patchRc = $LASTEXITCODE
+            if ($patchRc -eq 0 -and (Test-Path $tmpAsar)) {
+              Move-Item -LiteralPath $tmpAsar -Destination $asarHit.FullName -Force
+            }
+
+            $auditDir = Join-Path $work "audit_out"
+            New-Item -ItemType Directory -Path $auditDir -Force | Out-Null
+            $auditLog = & node core/audit_engine.js $sandbox $auditDir $ver 2>&1 | Out-String
+
+            $reportText = @(
+              "### Patch Engine (exit code: $patchRc)",
+              '```text',
+              $patchLog.Trim(),
+              '```',
+              "",
+              "### Audit Engine",
+              '```text',
+              $auditLog.Trim(),
+              '```'
+            ) -join "`n"
+            Set-Content -Path $reportFile -Value $reportText -Encoding UTF8
+            Write-Host $reportText
+          } catch {
+            $errText = "### Canary Error`n``````text`n$($_.Exception.ToString())`n``````"
+            Set-Content -Path $reportFile -Value $errText -Encoding UTF8
+            throw
+          } finally {
+            "patch_rc=$patchRc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "report_file=$reportFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
 
       - name: Open or update canary GitHub Issue
         if: steps.check_manifest.outputs.should_test == 'true' && always()

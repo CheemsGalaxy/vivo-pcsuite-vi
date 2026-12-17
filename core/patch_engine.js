@@ -1403,6 +1403,30 @@ function patchJsCode(code) {
     [
       /`农历每年\((\$\{[^}]+\})(\$\{[^}]+\})\)`/g,
       '`Âm lịch hằng năm ($1 $2)`'
+    ],
+    [
+      /`(\$\{[^}]+\})年(\$\{[^}]+\})月(\$\{[^}]+\})日(\$\{[^}]+\})`/g,
+      '`$4, $3/$2/$1`'
+    ],
+    [
+      /`(\$\{[^}]+\})月(\$\{[^}]+\})日`/g,
+      '`$2/$1`'
+    ],
+    [
+      /`(\$\{[^}]+\}) (\$\{[^}]+\})接收成功，`/g,
+      '`Đã nhận thành công $1 $2, `'
+    ],
+    [
+      /`(\$\{[^}]+\}) (\$\{[^}]+\})接收失败`/g,
+      '`Nhận thất bại $1 $2`'
+    ],
+    [
+      /`来自(\$\{[^}]+\})的`/g,
+      '`Từ $1 `'
+    ],
+    [
+      /`电脑与(\$\{[^}]+\})连接异常`/g,
+      '`Kết nối giữa PC và $1 bất thường`'
     ]
   ];
   for (const [re, rep] of templatePatches) {
@@ -1574,15 +1598,27 @@ for (const { path: p, node } of allFiles) {
   } else if (p.endsWith('.js')) {
     const isMain = p === relFromRenderer('main.js');
     if (isMain) {
-      // never run UI string replacements on Electron main.js; only append the isolated web-contents hook
+      // keep Electron main.js safe from broad regexes; only patch exact tray fallback literals and append web-contents hook
       let mainCode = readCleanMainFromBackup(p) || readAsarFile(p).toString('utf8');
       mainCode = mainCode.replace(/\r?\n?;(?:\(function\(\)|\(\(\)=>)\{if\(global\.__VIVO_VI_WEBCONTENTS_HOOK__\)return;[\s\S]*?\}\)\(\);\r?\n?$/, '');
+      const trayVi = (zh, defVi) => (fullMap.get(zh) || defVi).normalize('NFC');
+      let trayPatched = 0;
+      const trayRules = [
+        [/(\.menuSuiteEncryptionLock\)\s*\|\|\s*)(['"])加密锁定\2/g, trayVi('加密锁定', 'Khóa mã hóa')],
+        [/(\.winRightMenuTitle1\s*:\s*)(['"])打开主窗口\2/g, trayVi('打开主窗口', 'Mở cửa sổ chính')],
+        [/(\.winRightMenuTitle2\s*:\s*)(['"])退出应用\2/g, trayVi('退出应用', 'Thoát ứng dụng')],
+        [/(\.winRightMenuTitle3\s*:\s*)(['"])vivo办公套件\2/g, trayVi('vivo办公套件', 'vivo Office Suite')]
+      ];
+      for (const [re, viText] of trayRules) {
+        const next = mainCode.replace(re, (_, pfx) => { trayPatched++; return pfx + JSON.stringify(viText); });
+        mainCode = next;
+      }
       const hookSnippet = `\n;(()=>{if(global.__VIVO_VI_WEBCONTENTS_HOOK__)return;global.__VIVO_VI_WEBCONTENTS_HOOK__=true;try{const {app}=require("electron"),fs=require("fs"),path=require("path");let cached=null;const getCode=()=>{if(cached!==null)return cached;try{cached=fs.readFileSync(path.join(__dirname,"vi_runtime_l10n.js"),"utf8");}catch(e){cached="";}return cached;};if(app&&typeof app.on==="function"){app.on("web-contents-created",(_,wc)=>{const inject=()=>{try{if(!wc||wc.isDestroyed())return;const url=wc.getURL()||"";if(!/^https?:\\/\\//i.test(url))return;const code=getCode();if(code)wc.executeJavaScript(code,true).catch(()=>{});}catch(e){}};wc.on("dom-ready",inject);wc.on("did-finish-load",inject);wc.on("did-navigate-in-page",inject);});}}catch(e){}})();\n`;
       const patchedMain = mainCode + hookSnippet;
       new vm.Script(patchedMain);
       replacements.set(p, Buffer.from(patchedMain, 'utf8'));
       filesPatched++;
-      stringsReplaced++;
+      stringsReplaced += 1 + trayPatched;
       continue;
     }
     let code = readAsarFile(p).toString('utf8');

@@ -1596,6 +1596,7 @@ fn clean_display_text(s: &str) -> String {
 }
 
 struct DictManager {
+    app_data_dir: PathBuf,
     base_entries: Vec<(String, String)>,
     base_map: HashMap<String, String>,
     user_overrides: BTreeMap<String, String>,
@@ -1606,6 +1607,10 @@ struct DictManager {
 
 impl DictManager {
     fn load(work_dir: &Path) -> Self {
+        Self::load_with_app_data(work_dir, app_data_root())
+    }
+
+    fn load_with_app_data(work_dir: &Path, app_data_dir: PathBuf) -> Self {
         let mut order: Vec<String> = Vec::new();
         let mut base_map: HashMap<String, String> = HashMap::new();
 
@@ -1631,7 +1636,7 @@ impl DictManager {
             .collect();
 
         let mut user_overrides = BTreeMap::new();
-        let core_user = app_data_root().join("core").join("user_custom_vi.json");
+        let core_user = app_data_dir.join("core").join("user_custom_vi.json");
         let ext_user = work_dir.join("user_custom_vi.json");
         let load_path = if ext_user.exists() { ext_user } else { core_user };
         if let Ok(text) = fs::read_to_string(&load_path) {
@@ -1641,6 +1646,7 @@ impl DictManager {
         }
 
         Self {
+            app_data_dir,
             base_entries,
             base_map,
             user_overrides,
@@ -1652,7 +1658,7 @@ impl DictManager {
 
     fn save_user_overrides(&self, work_dir: &Path) -> Result<(), String> {
         let json = serialize_flat_json_map(&self.user_overrides);
-        let core_dir = app_data_root().join("core");
+        let core_dir = self.app_data_dir.join("core");
         fs::create_dir_all(&core_dir).map_err(|e| format!("Không tạo được thư mục core: {e}"))?;
         let core_file = core_dir.join("user_custom_vi.json");
         fs::write(&core_file, &json).map_err(|e| format!("Không lưu được user_custom_vi.json: {e}"))?;
@@ -2287,22 +2293,28 @@ mod tests {
         assert!(!serialized.contains("Thay đổi"));
 
         let tmp_work = std::env::temp_dir().join(format!("vivo_dict_test_{}", std::process::id()));
+        let tmp_app_data = std::env::temp_dir().join(format!("vivo_dict_appdata_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_work);
+        let _ = fs::remove_dir_all(&tmp_app_data);
         let _ = fs::create_dir_all(&tmp_work);
-        let mut mgr = DictManager::load(&tmp_work);
+        let mut mgr = DictManager::load_with_app_data(&tmp_work, tmp_app_data.clone());
         let err = mgr.upsert_override("Phản chiếu điện thoại".into(), "Chiếu màn hình".into(), &tmp_work);
         let _ = fs::remove_dir_all(&tmp_work);
+        let _ = fs::remove_dir_all(&tmp_app_data);
         assert!(err.is_err());
     }
 
     #[test]
     fn retranslating_preserves_original_source_zh() {
         let tmp_work = std::env::temp_dir().join(format!("vivo_retrans_test_{}", std::process::id()));
+        let tmp_app_data = std::env::temp_dir().join(format!("vivo_retrans_appdata_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_work);
+        let _ = fs::remove_dir_all(&tmp_app_data);
         let _ = fs::create_dir_all(&tmp_work);
         let ext_file = tmp_work.join("user_custom_vi.json");
         fs::write(&ext_file, "{\n}\n").unwrap();
 
-        let mut mgr = DictManager::load(&tmp_work);
+        let mut mgr = DictManager::load_with_app_data(&tmp_work, tmp_app_data.clone());
         mgr.upsert_override("手机投屏".into(), "Chiếu màn hình v1".into(), &tmp_work).unwrap();
         mgr.query = "Chiếu màn hình".into();
         let rows = mgr.build_filtered_rows();
@@ -2313,6 +2325,7 @@ mod tests {
         mgr.upsert_override(row.source_zh.to_string(), "Chiếu màn hình v2".into(), &tmp_work).unwrap();
         let saved = fs::read_to_string(&ext_file).unwrap();
         let _ = fs::remove_dir_all(&tmp_work);
+        let _ = fs::remove_dir_all(&tmp_app_data);
         assert!(saved.contains("\"手机投屏\": \"Chiếu màn hình v2\""));
         assert!(!saved.contains("\"Chiếu màn hình v1\""));
     }
