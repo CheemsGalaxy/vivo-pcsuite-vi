@@ -136,7 +136,7 @@ component ActionBtn inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Vivo PCSuite - Việt Hóa Toolkit v1.2.1";
+    title: "Vivo PCSuite - Việt Hóa Toolkit v1.2.2";
     icon: @image-url("icons/app.png");
     preferred-width: 980px;
     preferred-height: 620px;
@@ -166,7 +166,7 @@ export component AppWindow inherits Window {
     in property <string> runtime-mode-text: "Độc lập (Embedded Core)";
     in property <bool> is-admin: false;
     in property <string> toolkit-dir: "";
-    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.2.1";
+    in-out property <string> toolkit-update-text: "Phiên bản hiện tại: v1.2.2";
     in-out property <int> download-progress: -1;
     in-out property <bool> is-busy: false;
     in-out property <bool> confirm-clean-visible: false;
@@ -304,7 +304,7 @@ export component AppWindow inherits Window {
                     padding-top: 8px;
 
                     Text {
-                        text: "Toolkit v1.2.1 • Rust/Slint";
+                        text: "Toolkit v1.2.2 • Rust/Slint";
                         color: #9ca3af;
                         font-size: 12px;
                     }
@@ -962,7 +962,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
 
-                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.2.1"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
+                        Text { text: "Vivo PCSuite - Việt Hóa Toolkit v1.2.2"; color: #f3f4f6; font-size: 15px; font-weight: 600; }
                         Text { text: "Giao diện điều khiển viết bằng Rust + Slint cho bộ công cụ Việt hóa vivo PC Suite (giấy phép MIT - CheemsGalaxy)."; color: #9ca3af; font-size: 12.5px; wrap: word-wrap; }
                         Text { text: "Mọi tác vụ được thực thi trực tiếp trong ứng dụng và ghi nhật ký thời gian thực ở khung Console Log bên dưới."; color: #cbd5e1; font-size: 12.5px; wrap: word-wrap; }
 
